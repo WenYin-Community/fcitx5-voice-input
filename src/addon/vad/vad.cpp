@@ -98,7 +98,10 @@ void VADWorker::Start() {
         FCITX_INFO() << "[voice-input:vadworker] Direct push mode (VAD model skipped)";
     }
 
-    silero_->Reset();
+    // PTT（直推）模式不创建 Silero 实例，不能解引用
+    if (silero_) {
+        silero_->Reset();
+    }
     ResetSession();
     running_ = true;
     thread_ = std::make_unique<std::thread>(&VADWorker::WorkerLoop, this);

@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.4] - 2026-11-05
+
+### Fixed
+- 修复 PTT 模式切换输入法时 fcitx5 崩溃（SIGSEGV）：`VADWorker::Start()`
+  在直推模式下 `silero_` 为空，却仍调用 `silero_->Reset()`；合并上游时
+  引入的空指针解引用
+
 ## [0.6.3] - 2026-11-05
 
 ### Fixed

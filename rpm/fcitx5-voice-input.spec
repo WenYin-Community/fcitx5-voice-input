@@ -3,7 +3,7 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.3
+Version:        0.6.4
 Release:        1%{?dist}
 Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
@@ -73,6 +73,9 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.4-1
+- 修复 PTT 模式切换输入法时 fcitx5 崩溃（VADWorker::Start 空指针）
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.3-1
 - onnxruntime 改为运行期 dlopen：addon 不再有 libonnxruntime 的 DT_NEEDED
   与 VERS 符号版本需求，配置页在任意发行版都能加载
