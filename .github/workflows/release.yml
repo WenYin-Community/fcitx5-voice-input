@@ -78,10 +78,10 @@ jobs:
 
       # softprops/action-gh-release v3（2026-07 恢复维护，含上传传输加固）；
       # 产物经 download-artifact merge 后位于 dist/ 下，files 支持 glob
-      - name: Create draft release
+      - name: Create release
         uses: softprops/action-gh-release@v3
         with:
-          draft: true
+          draft: false
           generate_release_notes: true
           name: fcitx5-voice-input ${{ inputs.tag != '' && inputs.tag || github.ref_name }}
           files: |

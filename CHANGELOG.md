@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.1] - 2026-11-05
+
+### Changed
+- 打包改为通用 DEB/RPM：Debian 12 构建 DEB、openSUSE Tumbleweed 构建 RPM，
+  产物不再带发行版标签
+- 依赖按包名/soname 声明、不锁版本：修复 RPM 因 onnxruntime 的
+  `libonnxruntime.so.1(VERS_x.y.z)` 符号节点导致的跨版本安装失败；DEB 改用
+  `libcurl4 | libcurl4t64` 等通用包名
+- CI 矩阵由 6 发行版收敛为 2 个基线；链接校验与单元测试并入 Debian 12 job
+
 ## [0.6.0] - 2026-10-01
 
 ### Added

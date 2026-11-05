@@ -3,7 +3,7 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.0
+Version:        0.6.1
 Release:        1%{?dist}
 Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
@@ -74,6 +74,12 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.1-1
+- 打包改为通用 DEB/RPM（Debian 12 / openSUSE Tumbleweed 基线），产物不再带
+  发行版标签；依赖按包名/soname 声明，不锁版本
+- 修复 RPM 因 onnxruntime 的 VERS_x.y.z 符号节点导致的跨版本安装失败
+- CI 矩阵收敛为 2 个基线，链接校验与单元测试并入 Debian 12 job
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.0-1
 - 同步上游 v0.6.0：Mistral Realtime 后端、WS 收发预算与消息重组、
   Realtime 终态判定与保序停滞放行、录音设备系统级路由
