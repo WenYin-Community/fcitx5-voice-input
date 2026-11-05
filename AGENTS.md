@@ -80,6 +80,7 @@ po/
 - **Ring buffer**: `Clear()` 被故意省略（与 PipeWire 回调 data race），清空用 `Read()` drain 模式
 - **音频格式统一**: 16kHz mono, int16, 512 samples/window (32ms)
 - **VAD**: 仅 Silero ONNX, predict() 返回 0~1 概率, Idle/Speaking 状态机
+- **PTT 直推模式不创建 Silero 实例**: `directPush_` 为真时 `VADWorker::Start()` 跳过 Silero 初始化，`silero_` 为空；任何解引用必须先判空。合并上游 v0.6.0 时曾引入无条件的 `silero_->Reset()`，导致切换到语音输入法即 SIGSEGV（0.6.4 修复）
 - **Pipeline 管道**: FrameQueue → VADWorker → SpeechEventQueue → AsrDispatcherLoop → AsrSession worker → ResultCoordinator(保序/LLM) → ResultQueue → eventDispatcher → 主线程
 - **WS 收发有界**: 收包用 `WsFrameReceiver`（跨分片保留前缀）；发送用 `SendWsMessage` + `WsDeadline`（单次预算）；`End()` 武装 `WsEndBudget`（总预算）保证收尾路径在 `SessionReaper` 的 15s join 内收敛，且 End 后不重连
 - **Config 热加载**: `setConfig()` → `voiceinput.conf` 保存 + `pipeline_->SetConfig()`
