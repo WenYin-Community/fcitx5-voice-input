@@ -41,7 +41,7 @@ change_type: feature
 6. **结果汇聚与保序**：多会话并发结果按 utteranceId 保序汇聚，过滤过期 generation。
 7. **Fcitx5 集成 UI**：输入法切换激活/停用、候选栏 preedit 增量预览、状态栏提示（就绪/录音中/修正中/失败）、失焦保流但暂停识别、配置热更新。
 8. **安全与隐私**：配置文件 0600 权限、非 TLS 端点明文凭据告警、日志仅记录长度不记录文本内容。
-9. **打包分发**：CMake/CPack 生成 DEB/RPM，6 发行版 CI 矩阵；Arch 由外部维护的 [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)分发；依赖运行期 dlopen 降低升级耦合。
+9. **打包分发**：CMake/CPack 生成通用 DEB/RPM（Debian 12 / openSUSE Tumbleweed 基线）；Arch 由外部维护的 [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)分发；依赖运行期 dlopen 降低升级耦合。
 
 ## Out of Scope
 

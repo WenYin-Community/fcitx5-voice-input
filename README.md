@@ -35,17 +35,16 @@
 
 #### DEB / RPM packages
 
-Download the package matching your distro from
+Download the generic package from
 [Releases](https://github.com/WenYin-Community/fcitx5-voice-input/releases)
-(filenames carry the distro tag, e.g.
-`fcitx5-voice-input_0.6.0_amd64_ubuntu-24.04.deb`):
+(one DEB, one RPM; filenames carry no distro tag):
 
 ```bash
-sudo apt install ./fcitx5-voice-input_*_ubuntu-24.04.deb   # Ubuntu / Debian
-sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE
+sudo apt install ./fcitx5-voice-input_*.deb    # Debian / Ubuntu
+sudo dnf install ./fcitx5-voice-input-*.rpm    # Fedora / openSUSE
 ```
 
-> Ubuntu 24.04 and Debian 12 do not ship onnxruntime in their repositories;
+> Debian and Ubuntu do not ship onnxruntime in their repositories;
 > install its runtime yourself first (see
 > [onnxruntime releases](https://github.com/microsoft/onnxruntime/releases)),
 > otherwise the addon cannot be loaded.

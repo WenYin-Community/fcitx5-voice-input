@@ -95,15 +95,18 @@ ARCHITECTURE.md 已同步至 v4 会话模型。[路线图](docs/roadmap.md)中�
 
 GitHub Actions（详见 `.github/workflows/` 与 `.github/actions/build/distro/*.sh`）：
 
-- `ci.yml`：PR/push 触发。**6 发行版容器矩阵**（ubuntu-24.04 / ubuntu-26.04 /
-debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），每发行版在
-原生容器内构建原生包（DEB/RPM）；另含链接校验（nm/readelf/dlopen
-smoke，仅 verify job 跑一次）与 build-no-pipewire 回归防护 job；
-ubuntu-26.04 job 以 `-DBUILD_TESTS=ON` 构建并跑 ctest。
-- `release.yml`：tag `v*` 触发。复用同一构建矩阵，`softprops/action-gh-release`
-  v3 生成 draft release（含全部发行版 DEB/RPM 产物）。
-- onnxruntime 双策略：`system`（发行版系统包，DEB 开 dpkg-shlibdeps 自动依赖，
-  RPM 由 rpmbuild 自动依赖）或 `download`（upstream release 1.28.0，缓存加速）。
+- `ci.yml`：PR/push 触发。**2 基线通用包矩阵**：Debian 12 构建通用 DEB，
+  openSUSE Tumbleweed 构建通用 RPM；产物不带发行版标签。Debian 12 job
+  同时执行链接校验（nm/readelf/dlopen smoke）与 `-DBUILD_TESTS=ON` + ctest；
+  另有 build-no-pipewire 回归防护 job（Debian 12）。
+- `release.yml`：tag `v*` 触发。复用同一通用包矩阵，`softprops/action-gh-release`
+  v3 生成 draft release（含 DEB/RPM 各一个产物）。
+- 依赖不锁版本：RPM 过滤 onnxruntime 的 `VERS_x.y.z` 符号节点依赖、按包名
+  `onnxruntime` 声明；DEB 关闭 dpkg-shlibdeps，使用跨 Debian/Ubuntu 的通用
+  包名（`libcurl4 | libcurl4t64`）。Debian/Ubuntu 官方仓库无 onnxruntime，
+  用户需自行安装运行时。
+- onnxruntime 双策略：`system`（发行版系统包，openSUSE 走此路径）或
+  `download`（upstream release 1.28.0，Debian 12 走此路径，缓存加速）。
 
 单元测试在 `tests/`（`test_main.cpp` 的本地用例 + 上游按模块拆分的测试文件），由 build action 的
 `ctest --test-dir build` 执行。

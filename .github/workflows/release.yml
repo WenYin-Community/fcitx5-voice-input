@@ -16,44 +16,29 @@ permissions:
   contents: write
 
 jobs:
-  # 与 ci.yml 相同的构建矩阵（构建逻辑共用 .github/actions/build）
+  # 与 ci.yml 相同的通用包矩阵（构建逻辑共用 .github/actions/build）。
+  # Debian 12 job 同时执行链接校验与单元测试。
   build:
-    name: build (${{ matrix.name }})
+    name: build (${{ matrix.package }})
     runs-on: ubuntu-latest
     container: ${{ matrix.container }}
     strategy:
       fail-fast: false
       matrix:
         include:
-          - name: ubuntu-24.04
-            container: ubuntu:24.04
-            onnx: download
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: ubuntu-26.04
-            container: ubuntu:26.04
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
           - name: debian-12
+            package: DEB
             container: debian:12
             onnx: download
             cpack: DEB
+            verify: "true"
             git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: debian-13
-            container: debian:13
-            onnx: system
-            cpack: DEB
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: fedora-44
-            container: fedora:44
-            onnx: system
-            cpack: RPM
-            git_cmd: dnf install -y git
           - name: opensuse-tumbleweed
+            package: RPM
             container: opensuse/tumbleweed
             onnx: system
             cpack: RPM
+            verify: "false"
             git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git
     steps:
       # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
@@ -71,37 +56,19 @@ jobs:
           distro: ${{ matrix.name }}
           onnx_strategy: ${{ matrix.onnx }}
           cpack_generator: ${{ matrix.cpack }}
+          run_verify: ${{ matrix.verify }}
 
       - uses: actions/upload-artifact@v7
         with:
-          name: package-${{ matrix.name }}
+          name: package-${{ matrix.package }}
           path: |
             *.deb
             *.rpm
           if-no-files-found: error
 
-  verify:
-    name: verify hardened addon loading
-    runs-on: ubuntu-latest
-    container: ubuntu:24.04
-    steps:
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: apt-get update -qq && apt-get install -y -qq git
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ubuntu-24.04
-          onnx_strategy: download
-          run_verify: "true"
-
   release:
     name: Create draft release
-    needs: [build, verify]
+    needs: [build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/download-artifact@v7

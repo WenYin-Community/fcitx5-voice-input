@@ -293,25 +293,26 @@ set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Wenyin Root <ruojiner@hotmail.com>")
 set(CPACK_DEBIAN_PACKAGE_SECTION "libs")
 # 正文描述需显式设置：CPack 默认描述文件会盖掉 CPACK_PACKAGE_DESCRIPTION
 set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
-# 以下三项为各发行版默认值，CI 矩阵按发行版覆盖（cmake -D 传入，见
-# .github/actions/build/distro/*.sh）：
-# - 依赖名随 t64 迁移/发行版变化（libcurl4t64 vs libcurl4）；
-# - onnxruntime 为系统包时（Ubuntu 26.04/Debian 13/Fedora 44/openSUSE/Arch）
-#   开启 SHLIBDEPS，由 dpkg-shlibdeps 自动计算运行时依赖；
-# - onnxruntime 不在仓库的发行版（Ubuntu 24.04/Debian 12，CI 下载 upstream
-#   release 包）无法声明 Depends，DEB 用户需自行安装 onnxruntime 运行时。
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libjsoncpp25, libcurl4t64, zlib1g, libpulse0" CACHE STRING "DEB runtime dependencies (per-distro, set by CI)")
+# 通用 DEB（Debian 12 基线构建，可在 Debian/Ubuntu 系安装）：
+# - libcurl4 为 Debian 12/13 包名，Ubuntu 24.04 起改为 libcurl4t64，用备选声明；
+# - 关闭 SHLIBDEPS：onnxruntime 不在 Debian/Ubuntu 官方仓库，自动依赖会锁定
+#   具体 soname 版本；用户需自行安装 onnxruntime 运行时（见 README）。
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libjsoncpp25, libcurl4 | libcurl4t64, zlib1g, libpulse0" CACHE STRING "DEB runtime dependencies (generic)")
 # PulseAudio 客户端库是基础录音能力的必需依赖；PipeWire 直连仅作可选回退。
-set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libpipewire-0.3-0" CACHE STRING "DEB optional PipeWire capture fallback (per-distro, set by CI)")
-set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF CACHE BOOL "Compute DEB dependencies with dpkg-shlibdeps (ON when onnxruntime is a system package)")
+set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libpipewire-0.3-0" CACHE STRING "DEB optional PipeWire capture fallback")
+set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF CACHE BOOL "Compute DEB dependencies with dpkg-shlibdeps")
 set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
-# RPM package（Fedora/openSUSE，cpack -G RPM）
-# dlopen 加载的录音库不会形成 ELF 依赖，由 CI 按发行版注入运行时包名。
+# 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖按包名声明，不锁版本。
+# dlopen 加载的录音库不会形成 ELF 依赖，需要显式声明运行时包名。
 set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.0-1.x86_64.rpm
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Unspecified")
 set(CPACK_RPM_PACKAGE_RELEASE "1")
-set(CPACK_RPM_PACKAGE_REQUIRES "" CACHE STRING "RPM runtime dependencies (per-distro, set by CI)")
+set(CPACK_RPM_PACKAGE_REQUIRES "onnxruntime" CACHE STRING "RPM runtime dependencies (generic, may be extended by CI)")
+# onnxruntime 用 version script 导出 VERS_x.y.z 符号版本节点，rpmbuild 会据此
+# 生成 libonnxruntime.so.1(VERS_x.y.z) 的精确依赖；发行版升级后节点名变化，
+# 旧包便无法安装。过滤这条自动依赖，改由包名 onnxruntime 声明（不锁版本）。
+set(CPACK_RPM_SPEC_MORE_DEFINE "%global __requires_exclude ^libonnxruntime\\\\.so\\\\.1")
 
 include(CPack)

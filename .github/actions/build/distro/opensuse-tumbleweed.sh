@@ -23,4 +23,5 @@ if [ "${ONNX_STRATEGY:-download}" = "system" ]; then
     $RUN zypper --non-interactive install -y onnxruntime-devel
 fi
 
-echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse0" >> "${GITHUB_ENV}"
+# 通用 RPM：onnxruntime 用包名声明，不锁 soname 的 VERDEF 版本节点
+echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse0, onnxruntime" >> "${GITHUB_ENV}"

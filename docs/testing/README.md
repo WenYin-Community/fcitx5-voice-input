@@ -72,4 +72,4 @@ CI 中 `ci.yml` 的 `tests` job 在具备 WS 能力的 Ubuntu 26.04 上开启 `B
 | Debian 12 | 7.88 | 不可用 |
 | Ubuntu 26.04 / Debian 13 / Fedora 44 / openSUSE Tumbleweed | 8.x 新版 | 可用 |
 
-`ws_frame_reassembly_test` 通过 `curl_version_info()` 探测 `ws` 协议：不具备时打印 `SKIP` 并跳过协议级用例（接收器状态机单测仍然执行），避免把平台限制误报为回归。CI 中新增 `tests` job（容器 `ubuntu-26.04`）保证协议级用例在具备 WS 的环境中真实执行。
+`ws_frame_reassembly_test` 通过 `curl_version_info()` 探测 `ws` 协议：不具备时打印 `SKIP` 并跳过协议级用例（接收器状态机单测仍然执行），避免把平台限制误报为回归。CI 中由 Debian 12 构建 job（`-DBUILD_TESTS=ON` + ctest）执行测试套件；该基线具备 WS 的 libcurl 时协议级用例真实执行，否则按上述机制跳过。

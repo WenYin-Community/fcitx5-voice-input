@@ -176,14 +176,13 @@
   <h3 style="font-size:17px;margin:0 0 12px">DEB / RPM</h3>
   <p style="color:var(--muted);font-size:15px;margin:0 0 14px">
     从 <a href="https://github.com/WenYin-Community/fcitx5-voice-input/releases/latest">Releases</a>
-    下载对应发行版的包，文件名带发行版标识（如
-    <code>fcitx5-voice-input_0.6.0_amd64_ubuntu-24.04.deb</code>）。
+    下载通用包（一个 DEB、一个 RPM，文件名不带发行版标识）。
   </p>
-<pre>sudo apt install ./fcitx5-voice-input_*_ubuntu-24.04.deb   # Ubuntu / Debian
-sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE</pre>
+<pre>sudo apt install ./fcitx5-voice-input_*.deb    # Debian / Ubuntu
+sudo dnf install ./fcitx5-voice-input-*.rpm    # Fedora / openSUSE</pre>
 
   <div class="note" style="margin:18px 0">
-    Ubuntu 24.04 与 Debian 12 官方仓库没有 onnxruntime，需先自行安装其运行时
+    Debian 与 Ubuntu 官方仓库没有 onnxruntime，需先自行安装其运行时
     （见 <a href="https://github.com/microsoft/onnxruntime/releases">onnxruntime releases</a>），
     否则插件无法加载。
   </div>

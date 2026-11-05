@@ -291,7 +291,7 @@ build/
 - **Arch Linux**: [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)在仓库外部单独维护，不在 CI/Release 中构建
 - **DEB**: CPack 自动生成（dpkg-shlibdeps 自动依赖）
 - **RPM**: CPack / rpmbuild 自动依赖
-- **CI**: 6 发行版容器矩阵（ubuntu-24.04 / ubuntu-26.04 / debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），各发行版原生容器内构建原生包 + 链接校验（nm/readelf/dlopen smoke）
+- **CI**: 2 基线通用包矩阵（Debian 12 构建通用 DEB、openSUSE Tumbleweed 构建通用 RPM），依赖不锁版本；Debian 12 job 同时执行链接校验（nm/readelf/dlopen smoke）与单元测试
 
 ---
 
@@ -355,7 +355,7 @@ fcitx5-voice-input/
 ├── data/                        # 图标 + 输入法注册文件
 ├── scripts/                     # 辅助脚本
 ├── .github/workflows/
-│   ├── ci.yml                   # PR/push：6 发行版矩阵 + 链接校验 + build-no-pipewire
+│   ├── ci.yml                   # PR/push：通用 DEB/RPM + 链接校验 + build-no-pipewire
 │   ├── release.yml              # tag v*：draft release（DEB/RPM 产物）
 │   └── docs-deploy.yml          # GitHub Pages 文档站部署
 ```

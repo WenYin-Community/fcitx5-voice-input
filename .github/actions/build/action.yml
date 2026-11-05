@@ -7,7 +7,7 @@ inputs:
     required: false
     default: Release
   distro:
-    description: Distro name (selects distro/<name>.sh; also used in artifact naming)
+    description: Distro name (selects distro/<name>.sh baseline script)
     required: true
   onnx_strategy:
     description: "onnxruntime strategy: system (distro package) or download (upstream release)"
@@ -97,7 +97,12 @@ runs:
     - name: Run tests
       if: inputs.run_verify == 'true'
       shell: bash
-      run: ctest --test-dir build --output-on-failure
+      run: |
+        # download 策略下 onnxruntime 不在系统库路径中，测试进程需要它
+        if [ -n "${ONNXRUNTIME_ROOT:-}" ]; then
+          export LD_LIBRARY_PATH="${ONNXRUNTIME_ROOT}/lib${LD_LIBRARY_PATH:+:${LD_LIBRARY_PATH}}"
+        fi
+        ctest --test-dir build --output-on-failure
 
     # The capture libraries are intentionally runtime-loaded. Build success alone
     # does not catch a direct pw_*/pa_* reference: with DF_1_NOW it only fails
@@ -160,7 +165,6 @@ runs:
       shell: bash
       env:
         CPACK_GEN: ${{ inputs.cpack_generator }}
-        DISTRO: ${{ inputs.distro }}
       run: |
         set -euo pipefail
         cd build
@@ -169,18 +173,13 @@ runs:
         fi
         cpack -G "${CPACK_GEN}"
 
-        # 产物重命名，嵌入发行版标识（矩阵内同名包互不冲突）：
-        # fcitx5-voice-input_0.4.0_amd64.deb → fcitx5-voice-input_0.4.0_amd64_ubuntu-24.04.deb
+        # 通用包：产物不带发行版标识（RPM 由 openSUSE、DEB 由 Debian 12 基线构建）
         case "${CPACK_GEN}" in
           DEB) PATTERN="fcitx5-voice-input_*.deb" ;;
           RPM) PATTERN="fcitx5-voice-input-*.rpm" ;;
           *) echo "::error::unsupported generator ${CPACK_GEN}"; exit 1 ;;
         esac
         PACKAGE=$(ls ${PATTERN} | head -1)
-        BASE="${PACKAGE%.*}"
-        EXT="${PACKAGE##*.}"
-        mv "${PACKAGE}" "${BASE}_${DISTRO}.${EXT}"
-        PACKAGE="${BASE}_${DISTRO}.${EXT}"
 
         # 冒烟：解包到临时 root，验证 addon .so 装入 fcitx5 插件目录
         rm -rf "${RUNNER_TEMP}/smoke" && mkdir -p "${RUNNER_TEMP}/smoke"
@@ -215,13 +214,20 @@ runs:
             ;;
           RPM)
             rpm -qpi "${PACKAGE}"
-            if [ -z "${CPACK_RPM_PACKAGE_REQUIRES:-}" ]; then
-              echo "::error::RPM PulseAudio runtime dependency is not configured"
-              exit 1
-            fi
             REQUIRES=$(rpm -qp --requires "${PACKAGE}")
-            if ! grep -Fxq -- "${CPACK_RPM_PACKAGE_REQUIRES}" <<<"${REQUIRES}"; then
-              echo "::error::RPM package is missing required ${CPACK_RPM_PACKAGE_REQUIRES} dependency"
+            IFS=',' read -ra REQUIRED_PKGS <<< "${CPACK_RPM_PACKAGE_REQUIRES:-}"
+            for req in "${REQUIRED_PKGS[@]}"; do
+              req=$(echo "${req}" | xargs)
+              [ -z "${req}" ] && continue
+              if ! grep -Fxq -- "${req}" <<<"${REQUIRES}"; then
+                echo "::error::RPM package is missing required ${req} dependency"
+                exit 1
+              fi
+            done
+            # 通用包不锁定 onnxruntime 的 VERDEF 版本节点
+            if grep -qE '^libonnxruntime\.so\.1\(VERS_' <<<"${REQUIRES}"; then
+              echo "::error::RPM package pins the onnxruntime symbol version"
+              grep -E '^libonnxruntime\.so\.1\(VERS_' <<<"${REQUIRES}"
               exit 1
             fi
             ;;

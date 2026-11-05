@@ -28,12 +28,19 @@ BuildRequires:  gettext-runtime
 BuildRequires:  gettext
 %endif
 
+# onnxruntime 的 version script 导出 VERS_x.y.z 符号节点，rpmbuild 会据此生成
+# libonnxruntime.so.1(VERS_x.y.z) 的精确依赖，发行版升级后无法满足。
+# 过滤该自动依赖，改用包名声明（不锁版本）。
+%global __requires_exclude ^libonnxruntime\\.so\\.1
+
 # 采集后端在运行期 dlopen（无 SONAME 依赖，不会自动生成 Requires），
 # 至少需要安装其中一个。按 soname 声明可跨发行版成立：Fedora 的
 # pulseaudio-libs/pipewire-libs 与 openSUSE 的 libpulse0/libpipewire-0_3-0
 # 名称不同，但都提供这两个 soname
 Recommends:     libpulse.so.0
 Recommends:     libpipewire-0.3.so.0
+
+Requires:       onnxruntime
 
 %description
 fcitx5-voice-input is a Fcitx5 addon for voice input. It captures audio via
