@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fcitx5-voice-input VERSION 0.6.1 LANGUAGES CXX)
+project(fcitx5-voice-input VERSION 0.6.2 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -48,8 +48,18 @@ if(NOT PIPEWIRE_FOUND)
     message(WARNING "PipeWire not found — building without PipeWire capture backend")
 endif()
 
-# JSON parsing
-pkg_check_modules(JSONCPP REQUIRED jsoncpp)
+# JSON parsing：vendored jsoncpp（静态编入 addon）
+# 发行版的 libjsoncpp 主版本不同（openSUSE .so.27 / Fedora .so.26），动态依赖
+# 会让通用 RPM 绑定单一发行版；静态链接消除该差异。
+add_library(jsoncpp_vendored STATIC
+    third_party/jsoncpp/src/json_reader.cpp
+    third_party/jsoncpp/src/json_value.cpp
+    third_party/jsoncpp/src/json_writer.cpp
+)
+target_include_directories(jsoncpp_vendored PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/third_party/jsoncpp/include
+)
+set_target_properties(jsoncpp_vendored PROPERTIES POSITION_INDEPENDENT_CODE ON)
 
 # HTTP/WebSocket client (for cloud ASR backends)
 find_package(CURL REQUIRED)
@@ -165,7 +175,6 @@ set_target_properties(voice-input-addon PROPERTIES PREFIX "")
 
 target_include_directories(voice-input-addon PRIVATE
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
     ${ONNXRUNTIME_INCLUDE_DIRS}
     src/addon
@@ -180,7 +189,7 @@ target_include_directories(voice-input-addon PRIVATE ${PULSE_INCLUDE_DIRS})
 
 target_link_libraries(voice-input-addon PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     ${ONNXRUNTIME_LIBRARIES}
     ${CMAKE_DL_LIBS}
     CURL::libcurl
@@ -297,7 +306,7 @@ set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
 # - libcurl4 为 Debian 12/13 包名，Ubuntu 24.04 起改为 libcurl4t64，用备选声明；
 # - 关闭 SHLIBDEPS：onnxruntime 不在 Debian/Ubuntu 官方仓库，自动依赖会锁定
 #   具体 soname 版本；用户需自行安装 onnxruntime 运行时（见 README）。
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libjsoncpp25, libcurl4 | libcurl4t64, zlib1g, libpulse0" CACHE STRING "DEB runtime dependencies (generic)")
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libcurl4 | libcurl4t64, zlib1g, libpulse0 | libpulse0t64" CACHE STRING "DEB runtime dependencies (generic)")
 # PulseAudio 客户端库是基础录音能力的必需依赖；PipeWire 直连仅作可选回退。
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libpipewire-0.3-0" CACHE STRING "DEB optional PipeWire capture fallback")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF CACHE BOOL "Compute DEB dependencies with dpkg-shlibdeps")
@@ -305,7 +314,7 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
 # 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖按包名声明，不锁版本。
 # dlopen 加载的录音库不会形成 ELF 依赖，需要显式声明运行时包名。
-set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.1-1.x86_64.rpm
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.2-1.x86_64.rpm
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Unspecified")
 set(CPACK_RPM_PACKAGE_RELEASE "1")

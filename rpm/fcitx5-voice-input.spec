@@ -3,7 +3,7 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.1
+Version:        0.6.2
 Release:        1%{?dist}
 Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
@@ -14,7 +14,6 @@ Source1:        https://raw.githubusercontent.com/snakers4/silero-vad/%{silero_v
 BuildRequires:  cmake >= 3.20
 BuildRequires:  gcc-c++
 BuildRequires:  pkgconfig(Fcitx5Core)
-BuildRequires:  pkgconfig(jsoncpp)
 BuildRequires:  pkgconfig(libcurl) >= 7.86.0
 BuildRequires:  pkgconfig(zlib)
 # onnxruntime 未提供 pkgconfig 虚拟名，用实际包名（与 CI distro 脚本一致）
@@ -37,7 +36,7 @@ BuildRequires:  gettext
 # 至少需要安装其中一个。按 soname 声明可跨发行版成立：Fedora 的
 # pulseaudio-libs/pipewire-libs 与 openSUSE 的 libpulse0/libpipewire-0_3-0
 # 名称不同，但都提供这两个 soname
-Recommends:     libpulse.so.0
+Requires:       libpulse.so.0()(64bit)
 Recommends:     libpipewire-0.3.so.0
 
 Requires:       onnxruntime
@@ -74,6 +73,12 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.2-1
+- jsoncpp 改为静态编入（third_party/jsoncpp 1.9.6），消除发行版
+  libjsoncpp.so 主版本差异（openSUSE so.27 / Fedora so.26）
+- RPM 依赖改为 soname libpulse.so.0()(64bit) + 包名 onnxruntime，不锁版本
+- DEB 依赖补充 t64 备选（libpulse0 | libpulse0t64）
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.1-1
 - 打包改为通用 DEB/RPM（Debian 12 / openSUSE Tumbleweed 基线），产物不再带
   发行版标签；依赖按包名/soname 声明，不锁版本

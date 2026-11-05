@@ -211,14 +211,14 @@ makepkg -si
 - `fcitx5` — 输入法框架
 - `libpulse-simple` — PulseAudio 音频捕获（优先；两个录音后端至少需要一个）
 - `libpipewire-0.3` — PipeWire 音频捕获（fallback）
-- `jsoncpp` — JSON 解析
+- `jsoncpp` — 已内置（`third_party/jsoncpp`，静态链入）
 - `libcurl` — HTTP/WebSocket 客户端（>= 7.86.0，ASR 必需）
 - `zlib` — Gzip 压缩（火山引擎后端必需）
 - `onnxruntime` — Silero VAD ONNX Runtime
 
-> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire jsoncpp curl onnxruntime-cpu zlib`
+> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib`
 >
-> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
+> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
 
 ### 编译
 

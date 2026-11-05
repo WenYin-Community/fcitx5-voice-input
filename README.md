@@ -217,14 +217,14 @@ When switching windows, the plugin delays stop by 200ms. Quick switch-back cance
 - `fcitx5` — Input method framework
 - `libpulse-simple` — PulseAudio capture (preferred; at least one capture backend is required)
 - `libpipewire-0.3` — PipeWire capture (fallback)
-- `jsoncpp` — JSON parsing
+- `jsoncpp` — bundled (vendored in `third_party/jsoncpp`, linked statically)
 - `libcurl` — HTTP/WebSocket client (>= 7.86.0, required for ASR)
 - `zlib` — Gzip compression (required for Volcengine backend)
 - `onnxruntime` — Silero VAD ONNX Runtime
 
-> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire jsoncpp curl onnxruntime-cpu zlib`
+> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib`
 >
-> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libjsoncpp-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
+> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
 
 ### Build Steps
 

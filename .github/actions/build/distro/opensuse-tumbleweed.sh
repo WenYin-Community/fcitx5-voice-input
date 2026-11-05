@@ -15,7 +15,7 @@ $RUN zypper --non-interactive --gpg-auto-import-keys refresh
 $RUN zypper --non-interactive remove -y busybox-gawk || true
 $RUN zypper --non-interactive install -y \
     git curl gcc-c++ cmake pkg-config \
-    fcitx5-devel jsoncpp-devel libcurl-devel zlib-devel \
+    fcitx5-devel libcurl-devel zlib-devel \
     gettext-runtime rpm-build \
     ${CAPTURE_PKGS:-pipewire-devel libpulse-devel}
 
@@ -24,4 +24,4 @@ if [ "${ONNX_STRATEGY:-download}" = "system" ]; then
 fi
 
 # 通用 RPM：onnxruntime 用包名声明，不锁 soname 的 VERDEF 版本节点
-echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse0, onnxruntime" >> "${GITHUB_ENV}"
+echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse.so.0()(64bit), onnxruntime" >> "${GITHUB_ENV}"

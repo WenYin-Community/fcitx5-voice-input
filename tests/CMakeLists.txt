@@ -51,13 +51,12 @@ add_executable(llm_request_cancellation_test
 target_include_directories(llm_request_cancellation_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(llm_request_cancellation_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
 )
 
@@ -85,13 +84,12 @@ add_executable(result_coordinator_test
 target_include_directories(result_coordinator_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(result_coordinator_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
 )
 
@@ -120,13 +118,12 @@ add_executable(ws_frame_reassembly_test
 target_include_directories(ws_frame_reassembly_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(ws_frame_reassembly_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
     ZLIB::ZLIB
 )
@@ -146,13 +143,12 @@ add_executable(ws_send_budget_test
 target_include_directories(ws_send_budget_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(ws_send_budget_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
     ZLIB::ZLIB
 )
@@ -170,13 +166,12 @@ add_executable(ordered_buffer_stall_test
 target_include_directories(ordered_buffer_stall_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(ordered_buffer_stall_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
 )
 
@@ -202,13 +197,12 @@ add_executable(realtime_commit_e2e_test
 target_include_directories(realtime_commit_e2e_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(realtime_commit_e2e_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
 )
 
@@ -222,11 +216,10 @@ add_executable(chat_asr_request_test
 
 target_include_directories(chat_asr_request_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
-    ${JSONCPP_INCLUDE_DIRS}
 )
 
 target_link_libraries(chat_asr_request_test PRIVATE
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
 )
 
 add_test(NAME chat_asr_request_test COMMAND chat_asr_request_test)
@@ -268,13 +261,12 @@ add_executable(ws_invalid_response_test
 target_include_directories(ws_invalid_response_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 
 target_link_libraries(ws_invalid_response_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
     ZLIB::ZLIB
 )
@@ -298,12 +290,11 @@ add_executable(ws_worker_boundary_test
 target_include_directories(ws_worker_boundary_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
     ${FCITX5_INCLUDE_DIRS}
-    ${JSONCPP_INCLUDE_DIRS}
     ${CURL_INCLUDE_DIRS}
 )
 target_link_libraries(ws_worker_boundary_test PRIVATE
     ${FCITX5_LIBRARIES}
-    ${JSONCPP_LIBRARIES}
+    jsoncpp_vendored
     CURL::libcurl
     ZLIB::ZLIB
 )

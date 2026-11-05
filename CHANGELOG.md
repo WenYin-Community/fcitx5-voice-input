@@ -1,5 +1,13 @@
 # Changelog
 
+## [0.6.2] - 2026-11-05
+
+### Changed
+- `jsoncpp` 改为 vendored 静态编入（`third_party/jsoncpp` 1.9.6），消除发行版
+  间 `libjsoncpp.so` 主版本差异（openSUSE `.so.27` / Fedora `.so.26`）
+- RPM 依赖改为 soname `libpulse.so.0()(64bit)` + 包名 `onnxruntime`，均不锁版本
+- DEB 依赖补充 t64 备选：`libpulse0 | libpulse0t64`、`libcurl4 | libcurl4t64`
+
 ## [0.6.1] - 2026-11-05
 
 ### Changed

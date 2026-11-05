@@ -8,7 +8,7 @@
 2. **无 CLI 二进制** — 配置靠 fcitx5-configtool
 3. **无 Qt GUI 依赖** — 不引入 Qt，避免 50MB+ 的依赖膨胀
 4. **默认云端 ASR** — OpenAI 兼容 API（whisper-1），预留本地 ASR 扩展接口
-5. **最小依赖** — Fcitx5 + PipeWire/PulseAudio + jsoncpp + libcurl + onnxruntime
+5. **最小依赖** — Fcitx5 + PipeWire/PulseAudio + libcurl + onnxruntime（jsoncpp 静态内置）
 
 ---
 

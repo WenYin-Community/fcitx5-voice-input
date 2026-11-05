@@ -1,0 +1,4 @@
+jsoncpp 1.9.6
+Source: https://github.com/open-source-parsers/jsoncpp/releases/tag/1.9.6
+Vendored for static linking: avoids the distribution-specific libjsoncpp
+soname (openSUSE .so.27 vs Fedora .so.26) in the generic RPM.
