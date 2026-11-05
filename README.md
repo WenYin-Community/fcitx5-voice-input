@@ -16,14 +16,14 @@
 
 </div>
 
-**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API or Volcengine Doubao streaming ASR.
+**fcitx5-voice-input** is a Fcitx5 addon for voice input. Captures audio via PulseAudio (or PipeWire fallback), detects speech segments with Silero ONNX VAD, and transcribes via OpenAI-compatible API, Volcengine Doubao streaming ASR, or Mistral Realtime streaming transcription.
 
 ## Features
 
-- Voice input (OpenAI Whisper API / compatible services, Volcengine Doubao streaming ASR, or Xiaomi MiMo ASR)
+- Voice input (OpenAI Whisper API / compatible services, Volcengine Doubao streaming ASR, Mistral Realtime streaming, or Xiaomi MiMo ASR via chat mode)
 - Silero ONNX VAD for automatic speech segmentation (hands-free)
 - Optional Push-to-Talk mode: hold a hotkey to record, release to commit
-- Real-time partial transcript update during speech (Volcengine, or OpenAI Realtime `ApiMode=realtime`)
+- Real-time partial transcript update during speech (Volcengine / Mistral Realtime / OpenAI Realtime backends)
 - Audio level meter in the status bar while recording
 - Queue-based pipeline: Audio Capture → VAD → ASR → EventDispatcher → commit
 - Graphical configuration via `fcitx5-configtool`
@@ -38,7 +38,7 @@
 Download the package matching your distro from
 [Releases](https://github.com/WenYin-Community/fcitx5-voice-input/releases)
 (filenames carry the distro tag, e.g.
-`fcitx5-voice-input_0.4.2_amd64_ubuntu-24.04.deb`):
+`fcitx5-voice-input_0.6.0_amd64_ubuntu-24.04.deb`):
 
 ```bash
 sudo apt install ./fcitx5-voice-input_*_ubuntu-24.04.deb   # Ubuntu / Debian
@@ -50,13 +50,17 @@ sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE
 > [onnxruntime releases](https://github.com/microsoft/onnxruntime/releases)),
 > otherwise the addon cannot be loaded.
 
-#### Arch Linux
+#### [AUR (Arch Linux)](https://aur.archlinux.org/packages/fcitx5-voice-input)
 
-Use the `PKGBUILD` and source tarball attached to
-[Releases](https://github.com/WenYin-Community/fcitx5-voice-input/releases):
+Maintained externally in the AUR:
 
 ```bash
-# after downloading PKGBUILD and the source tarball into one directory
+yay -S fcitx5-voice-input
+# or
+paru -S fcitx5-voice-input
+# or build manually
+git clone https://aur.archlinux.org/fcitx5-voice-input.git
+cd fcitx5-voice-input
 makepkg -si
 ```
 
@@ -94,7 +98,8 @@ config-file key in parentheses (useful when editing
 | `最长语音时长 (毫秒)` (`MaxSpeechMs`) | Longest utterance before a forced split, 1000–60000 | `30000` |
 
 `当前 ASR 后端` values: `OpenAI-compatible API (OpenAI, Groq, etc.)`,
-`WebSocket streaming (Volcengine Doubao)`, `Chat Completions format (Xiaomi MiMo)`.
+`WebSocket streaming (Volcengine Doubao)`, `Chat Completions format (Xiaomi MiMo)`,
+`Mistral Realtime`.
 
 Select the backend in `当前 ASR 后端`, then click the gear button ⚙ to open that backend's config page.
 
@@ -106,27 +111,40 @@ Select the backend in `当前 ASR 后端`, then click the gear button ⚙ to ope
 | `API 密钥` (`ApiKey`) | API key | **(required)** |
 | `语音模型` (`Model`) | Model name | `whisper-1` |
 | `输出语言` (`Language`) | Output language: `Default (Auto)` / `English` / `中文` | `Default (Auto)` |
+| `API 模式` (`ApiMode`) | `HTTP multipart /audio/transcriptions (Whisper API)`, `HTTP JSON /chat/completions (DashScope, MiMo)` or `WebSocket streaming (OpenAI GPT Realtime)` | `HTTP multipart /audio/transcriptions (Whisper API)` |
+| `实时提交间隔 (毫秒)` (`CommitIntervalMs`) | Periodic commit interval in Realtime mode, 1000–30000; keeps long speech without pauses producing partials | `5000` |
+| `发送 ITN 选项` (`EnableItn`) | Send DashScope-specific `asr_options.enable_itn`; recommended off for Xiaomi MiMo (its API only defines `language`; `true` was also accepted in testing, but relies on undocumented behavior) | `true` |
 | `LLM 后处理` (`LLMEnabled`) | Enable LLM post-processing | off |
 | `后处理 LLM 模型` (`LLMModel`) | Post-processing model (empty = disabled) | (empty) |
 | `后处理系统提示词` (`LLMSystemPrompt`) | Post-processing system prompt | (empty) |
+| `流式后处理` (`LLMStream`) | LLM streaming output | on |
 | `无 LLM 时自动上屏` (`AutoCommit`) | Commit the result directly when no LLM is configured | on |
-| `API 模式` (`ApiMode`) | `HTTP multipart /audio/transcriptions (Whisper API)`, `HTTP JSON /chat/completions (DashScope, MiMo)` or `WebSocket streaming (OpenAI GPT Realtime)` | `HTTP multipart /audio/transcriptions (Whisper API)` |
-| `实时提交间隔 (毫秒)` (`CommitIntervalMs`) | Periodic commit interval in Realtime mode, 1000–30000; keeps long speech without pauses producing partials | `5000` |
 
 Select `OpenAI-compatible API (OpenAI, Groq, etc.)` in `当前 ASR 后端`, click the gear button, and fill in your API key. Compatible with any OpenAI-format service:
 
 - [OpenAI](https://platform.openai.com/) — `https://api.openai.com/v1`
 - [Groq](https://console.groq.com/) — `https://api.groq.com/openai/v1`
 - [SiliconFlow](https://cloud.siliconflow.com) — `https://api.siliconflow.com/v1`
+- [Xiaomi MiMo](https://mimo.mi.com/docs/zh-CN/api/audio/Speech-Recognition) — `https://api.xiaomimimo.com/v1`
 - [Alibaba Cloud DashScope](https://help.aliyun.com/zh/model-studio/qwen-asr-api-reference) — `https://dashscope.aliyuncs.com/compatible-mode/v1`
 
-  **Note:** DashScope's `qwen3-asr-flash` model uses the Chat Completions API instead of the standard Whisper API. Set `API 模式` to `HTTP JSON /chat/completions (DashScope, MiMo)` when using this provider. Equivalent config file entries:
+  **Chat mode (OpenAI-compatible Chat Completions):** DashScope's `qwen3-asr-flash` and Xiaomi MiMo's `mimo-v2.5-asr` are batch endpoints that use the Chat Completions API instead of the standard Whisper API: the addon uploads one WAV segment per utterance and gets the transcript back in a single response (no realtime streaming). Set `ApiMode` to `HTTP JSON /chat/completions (DashScope, MiMo)` for both; for MiMo also set `EnableItn` off (its `asr_options` only defines `language`; `true` was also accepted in testing, but relies on undocumented behavior). Equivalent config file entries:
   ```
+  # DashScope
   BaseUrl=https://dashscope.aliyuncs.com/compatible-mode/v1
   ApiKey=your_dashscope_api_key
   Model=qwen3-asr-flash
   ApiMode=chat
   Language=zh
+  ```
+  ```
+  # Xiaomi MiMo
+  BaseUrl=https://api.xiaomimimo.com/v1
+  ApiKey=your_mimo_api_key
+  Model=mimo-v2.5-asr
+  ApiMode=chat
+  Language=zh
+  EnableItn=false
   ```
 
   **GPT Realtime streaming (optional):** set `API 模式` to `WebSocket streaming (OpenAI GPT Realtime)` to transcribe incrementally (partials update the preedit live, the final result commits on speech end) via the OpenAI Realtime transcription session. With an OpenAI account, use `gpt-live-transcribe` (recommended, true continuous deltas) or `gpt-realtime-whisper` (compatible alternative).
@@ -169,11 +187,25 @@ Volcengine authentication requires a resource purchased from the [Volcengine con
 
 **Troubleshooting:** If recognition fails, check the addon log for `X-Tt-Logid` and provide it to Volcengine support.
 
+#### Mistral Realtime Backend (sub-config)
+
+Set `ActiveBackend=mistral`, click the gear button to open the Mistral config page.
+
+| Option | Description | Default |
+|--------|-------------|---------|
+| `BaseUrl` | API base URL | `https://api.mistral.ai/v1` |
+| `ApiKey` | API Key | **(required)** |
+| `Model` | Model name | `voxtral-mini-transcribe-realtime-2602` |
+| `CommitIntervalMs` | Periodic commit interval (ms); keeps emitting partials for long speech | `5000` |
+| `TargetStreamingDelayMs` | Target streaming delay (ms, 0-1000); higher = lower latency but more aggressive partials | `0` |
+
+This backend uses the [Mistral Realtime transcription API](https://docs.mistral.ai/capabilities/transcription/) over WebSocket. Audio is sent as 16kHz PCM directly (no resampling needed). Partial `transcription.text.delta` events update the preedit live; the final `transcription.done` commits on speech end. Connection drops are handled with automatic reconnection keeping the same session.
+
 ### 3. How to Use
 
 1. Switch to **Voice Input** IME
 2. Start speaking — VAD automatically detects speech and records
-3. With the **Volcengine** backend or OpenAI `ApiMode=realtime`, partial recognition text appears in the preedit area in real-time as you speak
+3. With the **Volcengine**, **Mistral Realtime** or **OpenAI Realtime** backend, partial recognition text appears in the preedit area in real-time as you speak
 4. Stop speaking (default 800ms silence timeout) — final recognition result is committed
 5. Stay in Voice Input mode and continue speaking for consecutive recognition
 
@@ -223,22 +255,24 @@ sudo cmake --install build --prefix /usr
 
 ## Notes
 
-- **API Key Security**: API keys are stored in plain text in `~/.config/fcitx5/conf/voiceinput-openai.conf` and `~/.config/fcitx5/conf/voiceinput-volcengine.conf`. Ensure proper file permissions
-- **Network Required**: All supported ASR backends are cloud services; an internet connection is required
-- **Audio Device**: Selects an input source automatically at startup (prefers `alsa_input.*`, skips monitor and echo-cancel sources); there is no manual device picker in the config UI
+- **API Key Security**: API keys are stored in plain text in `~/.config/fcitx5/conf/voiceinput-openai.conf`, `voiceinput-volcengine.conf` and `voiceinput-mistral.conf`. Ensure proper file permissions
+- **Network Required**: OpenAI / Volcengine / Mistral backends require internet. Local ASR can be added via the `AsrEngine` / `AsrSession` interfaces
+- **Audio Device**: The input device is auto-selected at startup (prefers `alsa_input.*` microphones; Monitor and echo-cancel sources are skipped). Manual device selection is not supported yet
 - **VAD Model**: The Silero VAD model is distributed via git submodule (`third_party/silero-vad/`) and copied to the install directory at build time. Run `git submodule update --init --recursive` before building
 - **PipeWire Users**: The PulseAudio backend works fine under pipewire-pulse. Native PipeWire is only used as fallback when PulseAudio is completely unavailable
+- **Local ASR**: Not yet implemented. The codebase provides `AsrEngine` (session factory) / `AsrSession` abstract interfaces for future local ASR integration
 - **Window Switching**: A 200ms delayed stop prevents unnecessary restarts on quick window switches. Long inactivity will stop the pipeline
 
 ## Architecture Overview
 
 ```
-Audio Capture Thread → FrameQueue → VAD Worker Thread → SpeechEventQueue → ASR Worker Thread → ResultQueue → EventDispatcher → commitString
+Audio Capture Thread → FrameQueue → VAD Worker → SpeechEventQueue → ASR Dispatcher → AsrSession workers
+    → ResultCoordinator (ordering + optional LLM post-processing) → ResultQueue → EventDispatcher → commitString
 
 SpeechEvent types: Begin (speech onset) → Audio (32ms frames, batched to 200ms by Pipeline) → End (silence) / Cancel (too short)
 ```
 
-Three worker threads + main thread, connected by `ThreadSafeQueue`. See [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) for details.
+Main thread + capture thread + VAD worker + per-session ASR workers, connected by `ThreadSafeQueue`. Every utterance is an `AsrSession` (factory: `AsrEngine::StartSession`); finished sessions are reaped by `SessionReaper` with timeout, and concurrent results are delivered in creation order. See [ARCHITECTURE.md](docs/architecture/index.md) for details.
 
 ## License
 

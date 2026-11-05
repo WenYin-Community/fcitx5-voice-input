@@ -98,6 +98,7 @@ void VADWorker::Start() {
         FCITX_INFO() << "[voice-input:vadworker] Direct push mode (VAD model skipped)";
     }
 
+    silero_->Reset();
     ResetSession();
     running_ = true;
     thread_ = std::make_unique<std::thread>(&VADWorker::WorkerLoop, this);
@@ -249,11 +250,13 @@ void VADWorker::ProcessFrame(const AudioFrame& frame, float probability,
                 if (vadStatusCb_) {
                     vadStatusCb_(true);
                 }
-            } else {
-                AppendPreRoll(frame.pcm, PreRollSamples(config.preRollMs));
             }
         } else {
             speechFrames_ = 0;
+        }
+        // 未触发 onset 的帧（包括累计中的起始帧）都属于 pre-roll；
+        // 触发 onset 的帧已作为 Audio 推送，state_ 不再是 Idle，不会重复入队。
+        if (state_ == State::Idle) {
             AppendPreRoll(frame.pcm, PreRollSamples(config.preRollMs));
         }
         return;

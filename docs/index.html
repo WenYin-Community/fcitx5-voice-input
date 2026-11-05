@@ -121,11 +121,11 @@
 
   <p class="lede">
     在 Fcitx5 里用语音输入。VAD 自动检测说话并分段，识别结果直接上屏；
-    也可切换按住说话模式。支持 OpenAI 兼容 API、火山引擎豆包流式与小米 MiMo。
+    也可切换按住说话模式。支持 OpenAI 兼容 API、火山引擎豆包流式、Mistral Realtime 与小米 MiMo。
   </p>
 
   <div class="badges">
-    <span class="badge">版本 <b>0.4.2</b></span>
+    <span class="badge">版本 <b>0.6.0</b></span>
     <span class="badge">许可 <b>LGPL-3.0</b></span>
     <span class="badge">平台 <b>Linux</b></span>
     <span class="badge">Fcitx5 <b>≥ 5.1.19</b></span>
@@ -147,6 +147,7 @@
       <ul>
         <li>OpenAI 兼容 API（whisper / chat / realtime）</li>
         <li>火山引擎豆包流式（边说边出中间结果）</li>
+        <li>Mistral Realtime 流式转录</li>
         <li>小米 MiMo ASR</li>
       </ul>
     </div>
@@ -161,7 +162,7 @@
     <div class="card">
       <h3>工程特性</h3>
       <ul>
-        <li>DEB / RPM / Arch 原生包</li>
+        <li>DEB / RPM 原生包，Arch 走 AUR</li>
         <li>录音库运行期 dlopen，无链接期依赖</li>
         <li>GitHub Actions 多发行版构建矩阵</li>
       </ul>
@@ -176,7 +177,7 @@
   <p style="color:var(--muted);font-size:15px;margin:0 0 14px">
     从 <a href="https://github.com/WenYin-Community/fcitx5-voice-input/releases/latest">Releases</a>
     下载对应发行版的包，文件名带发行版标识（如
-    <code>fcitx5-voice-input_0.4.2_amd64_ubuntu-24.04.deb</code>）。
+    <code>fcitx5-voice-input_0.6.0_amd64_ubuntu-24.04.deb</code>）。
   </p>
 <pre>sudo apt install ./fcitx5-voice-input_*_ubuntu-24.04.deb   # Ubuntu / Debian
 sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE</pre>
@@ -187,12 +188,16 @@ sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE</p
     否则插件无法加载。
   </div>
 
-  <h3 style="font-size:17px;margin:26px 0 12px">Arch Linux</h3>
+  <h3 style="font-size:17px;margin:26px 0 12px">Arch Linux（AUR）</h3>
   <p style="color:var(--muted);font-size:15px;margin:0 0 14px">
-    使用 Releases 附件中的 <code>PKGBUILD</code> 与源码包构建。
+    AUR 包在仓库外部单独维护：
+    <a href="https://aur.archlinux.org/packages/fcitx5-voice-input">fcitx5-voice-input</a>。
   </p>
-<pre># 把 PKGBUILD 与源码包下载到同一目录后
-makepkg -si</pre>
+<pre>yay -S fcitx5-voice-input
+# 或：paru -S fcitx5-voice-input
+# 或手动构建：
+git clone https://aur.archlinux.org/fcitx5-voice-input.git
+cd fcitx5-voice-input && makepkg -si</pre>
 
   <div class="note" style="margin:18px 0">
     <b style="color:var(--text)">安装后需要重启 Fcitx5</b>，插件才会被加载：

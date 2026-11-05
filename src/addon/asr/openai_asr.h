@@ -33,6 +33,7 @@ private:
     std::string modelName_;
     std::string language_;
     std::string apiMode_;
+    bool enableItn_{true};
     std::vector<float> pcmBuffer_;
     std::mutex bufferMutex_;
     std::unique_ptr<std::thread> workerThread_;
@@ -41,7 +42,7 @@ private:
 class OpenaiAsrEngine : public AsrEngine {
 public:
     bool Init(const Config& config) override;
-    std::shared_ptr<AsrSession> StartSession() override;
+    AsrSessionStart StartSession() override;
     const char* Name() const override { return "openai-compat"; }
 
 private:

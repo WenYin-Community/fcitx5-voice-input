@@ -6,7 +6,6 @@
 #include <mutex>
 #include <string>
 #include <thread>
-#include <unordered_map>
 #include <vector>
 
 #include "config/voiceinput-config.h"
@@ -15,7 +14,7 @@
 #include "asr/asr_engine.h"
 #include "asr/asr_session.h"
 #include "asr/session_reaper.h"
-#include "llm/llm_client.h"
+#include "pipeline/result_coordinator.h"
 #include "types.h"
 #include "utils/thread_safe_queue.h"
 
@@ -34,6 +33,7 @@ public:
     void Init(const VoiceInputConfig& config);
     void SetAsrEngine(std::unique_ptr<AsrEngine> engine);
     void SetLLMClient(std::unique_ptr<LLMClient> client);
+    void SetLLMStream(bool stream) { results_->SetLLMStream(stream); }
     void SetResultCallback(ResultCallback cb);
     void SetVadStatusCallback(VADWorker::VadStatusCallback cb);
     void SetLevelCallback(VADWorker::LevelCallback cb);
@@ -42,14 +42,19 @@ public:
     bool Start();
     // PTT 预启动：先把 VAD/ASR 线程拉起来但不采集，待按下热键时只需开采集
     bool Prepare();
+    // Stop recognition and discard audio, but keep the routable capture stream.
+    void Pause();
     void Stop();
     // 只停音频采集（PTT 松开）：VAD/ASR 线程保留，让在途会话仍能跑完出结果。
     // 采集停掉后再次 Start 会走恢复路径，不会重建线程。
     void StopCapture();
     void Abort();
     bool IsRunning() const { return running_.load(); }
+    bool IsCapturing() const;
 
-    ThreadSafeQueue<AsrResult>& ResultQueue() { return resultQueue_; }
+    ThreadSafeQueue<AsrResult>& ResultQueue() {
+        return results_->ResultQueue();
+    }
 
     void SetConfig(const VoiceInputConfig& config);
 
@@ -59,11 +64,10 @@ private:
     void ApplyVadMode();
     void AsrDispatcherLoop();
 
-    // Queues（带容量上限：超限丢最旧，防止异常路径下内存无界增长）
-    // 1024 帧 ≈ 32s 音频缓冲；256 事件 ≈ 256 段语音；128 结果
+    // 音频与语音事件可丢旧；识别终态由 ResultCoordinator 无损保存。
+    // 1024 帧 ≈ 32s 音频缓冲；256 事件 ≈ 256 段语音。
     ThreadSafeQueue<AudioFrame> frameQueue_{1024};
     ThreadSafeQueue<SpeechEvent> speechEventQueue_{256};
-    ThreadSafeQueue<AsrResult> resultQueue_{128};
 
     // Workers
     std::unique_ptr<VADWorker> vadWorker_;
@@ -76,16 +80,11 @@ private:
     std::shared_ptr<AsrEngine> asrEngine_;
     std::shared_ptr<AsrSession> activeSession_;
     uint64_t activeSessionId_{0};
-    std::unordered_map<uint64_t, uint64_t> sessionGenerationMap_;
-    std::mutex sessionMapMutex_;   // 保护 sessionGenerationMap_（worker/ASR/主线程三方）
     std::mutex engineMutex_;       // 保护 asrEngine_ 指针替换与使用
     std::unique_ptr<SessionReaper> reaper_;
 
     // ASR streaming batching
     std::vector<float> pendingAsrAudio_;
-
-    // LLM
-    std::unique_ptr<LLMClient> llmClient_;
 
     // State
     std::atomic<bool> running_{false};
@@ -93,15 +92,10 @@ private:
     bool capturePaused_ = false;
     std::atomic<uint64_t> generation_{0};
     std::atomic<uint64_t> utteranceCounter_{0};
-    // 回调守卫：Abort 后置 false，引擎 worker 线程的异步回调据此丢弃
-    std::shared_ptr<std::atomic<bool>> resultGuard_ =
-        std::make_shared<std::atomic<bool>>(true);
+    std::shared_ptr<ResultCoordinator> results_;
 
     // Config
     VoiceInputConfig config_;
-
-    // Callback
-    ResultCallback resultCb_;
 };
 
 } // namespace fcitx

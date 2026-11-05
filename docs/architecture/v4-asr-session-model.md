@@ -1,8 +1,9 @@
 # fcitx5-voice-input 架构设计 v4.1
 
-> **状态:** 提案文档（经审查修订版）。
-> **审查:** docs/reviews/2026-07-05-architecture-review.md
-> **上一版:** [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md) (v3)
+> **状态:** 已实现（v0.4+ 代码基线，AsrSession/SessionReaper/ResultCoordinator 均已落地）。
+> 本文是 v4 会话模型的详细设计文档；当前实现的权威描述以 [ARCHITECTURE.md](index.md) 为准。
+> **审查:** [docs/architecture/reviews/2026-07-05-architecture-review.md](reviews/2026-07-05-architecture-review.md)
+> **上一版:** [ARCHITECTURE.md](index.md) (v3)
 
 ---
 
@@ -378,6 +379,8 @@ setConfig(rawConfig)
 ---
 
 ## 从 v3 迁移路径
+
+> 迁移已随 v0.4 完成：接口定义（Phase 1）、资源保障（Phase 2）、配置热更新安全（Phase 3）均已落地。
 
 ### Phase 1: 接口定义 + 生命周期安全（P0）
 

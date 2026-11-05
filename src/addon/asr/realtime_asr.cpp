@@ -3,14 +3,16 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
-#include <cstring>
 #include <thread>
 
 #include <curl/curl.h>
 #include <fcitx-utils/log.h>
-#include <json/json.h>
 
-#include "utils/base64.h"
+#include "protocol/realtime_protocol.h"
+#include "utils/asr_worker_boundary.h"
+#include "utils/curl_resources.h"
+#include "utils/ws_frame_receiver.h"
+#include "utils/ws_frame_sender.h"
 
 using namespace std::chrono_literals;
 
@@ -20,91 +22,17 @@ namespace {
 constexpr int kSourceSampleRate = 16000;
 constexpr int kTargetSampleRate = 24000;  // OpenAI Realtime 要求 >= 24kHz
 constexpr int kAppendChunkSamples = 2400; // ~100ms @24k 音频推送粒度（含重采样后）
-constexpr size_t kMaxFrameBytes = 16 * 1024 * 1024;  // 单帧 16MB 上限
+constexpr const char* kLogTag = "[voice-input:realtime]";
 
-enum class RecvStatus { Ok, Again, Closed, Error };
-
-// 16k → 24k 线性插值（比例 3/2）。输出样本数 = floor(1.5 * N)。
-// 对每个输出下标 j，其对应的源位置 pos = j * 2/3，在相邻源样本间线性插值。
-void Upsample16kTo24k(const std::vector<float>& in, std::vector<float>& out) {
-    out.clear();
-    if (in.empty()) return;
-    // in.size() >= 1 时 outCount >= 1（1*3/2 = 1），无需再判零
-    size_t outCount = in.size() * 3 / 2;
-    out.reserve(outCount);
-    for (size_t j = 0; j < outCount; ++j) {
-        double pos = j * (2.0 / 3.0);
-        size_t i = static_cast<size_t>(pos);
-        double frac = pos - static_cast<double>(i);
-        float a = in[i];
-        float b = (i + 1 < in.size()) ? in[i + 1] : a;  // 末端 clamp
-        out.push_back(a + static_cast<float>((b - a) * frac));
-    }
-}
-
-std::string JsonToString(const Json::Value& json) {
-    Json::StreamWriterBuilder builder;
-    builder["indentation"] = "";
-    return Json::writeString(builder, json);
-}
+using namespace realtime_protocol;
 
 // 发送一个 TEXT WS 帧（OpenAI Realtime 用 JSON 文本帧）。
+// 上游不读 socket 时有界失败（issue #42）：发送预算到期即返回 false，
+// 由调用方走重连/兜底分支，避免 End 路径永久卡死。
 bool SendWebSocketText(CURL* curl, const std::string& data,
-                       const std::atomic<bool>& cancelFlag) {
-    size_t remaining = data.size();
-    const char* ptr = data.data();
-    while (remaining > 0) {
-        if (cancelFlag.load()) return false;
-        size_t sent = 0;
-        CURLcode result =
-            curl_ws_send(curl, ptr, remaining, &sent, 0, CURLWS_TEXT);
-        if (result == CURLE_AGAIN) { std::this_thread::sleep_for(10ms); continue; }
-        if (result != CURLE_OK) {
-            FCITX_ERROR() << "[voice-input:realtime] curl_ws_send failed: "
-                          << curl_easy_strerror(result);
-            return false;
-        }
-        ptr += sent;
-        remaining -= sent;
-    }
-    return true;
-}
-
-// 接收一帧 TEXT，返回 JSON 字符串。跨分片拼接（bytesleft）。
-RecvStatus ReceiveTextFrame(CURL* curl, std::string& out) {
-    out.clear();
-    std::array<char, 8192> buffer{};
-    while (true) {
-        size_t received = 0;
-        // curl >= 8.2.0 将 curl_ws_recv 的 metap 参数 const 化；老版本（Debian 12 的
-        // 7.88 等）为非 const 签名，需按编译期 curl 版本分支避免 -fpermissive 错误
-#if LIBCURL_VERSION_NUM >= 0x080200
-        const struct curl_ws_frame* meta = nullptr;
-#else
-        struct curl_ws_frame* meta = nullptr;
-#endif
-        CURLcode result =
-            curl_ws_recv(curl, buffer.data(), buffer.size(), &received, &meta);
-        if (result == CURLE_AGAIN) return RecvStatus::Again;
-        if (result != CURLE_OK) {
-            FCITX_ERROR() << "[voice-input:realtime] curl_ws_recv failed: "
-                          << curl_easy_strerror(result);
-            return RecvStatus::Error;
-        }
-        if (meta && (meta->flags & CURLWS_CLOSE)) return RecvStatus::Closed;
-        bool isText = meta && (meta->flags & CURLWS_TEXT);
-        if (received > 0) {
-            // 限制单帧累计大小，防止恶意/异常服务端耗尽内存
-            if (out.size() + received > kMaxFrameBytes) {
-                FCITX_ERROR() << "[voice-input:realtime] WS frame exceeds "
-                              << kMaxFrameBytes << " bytes";
-                return RecvStatus::Error;
-            }
-            out.append(buffer.data(), received);
-        }
-        if (!meta || !isText) continue;
-        if (meta->bytesleft == 0) return RecvStatus::Ok;
-    }
+                       const WsAbort& abort,
+                       WsDeadline deadline = WsDeadline{}) {
+    return SendWsMessage(curl, data, CURLWS_TEXT, abort, kLogTag, deadline);
 }
 
 void CloseWebSocket(CURL* curl) {
@@ -161,7 +89,12 @@ RealtimeAsrSession::~RealtimeAsrSession() {
 void RealtimeAsrSession::StartWorker() {
     if (!state_->finished && !workerThread_) {
         auto self = std::static_pointer_cast<RealtimeAsrSession>(shared_from_this());
-        workerThread_ = std::make_unique<std::thread>([self]() { self->WorkerLoop(); });
+        state_->workerDone.store(false, std::memory_order_release);
+        workerThread_ = std::make_unique<std::thread>([self]() {
+            RunAsrWorker(*self->state_, kLogTag, self->errorCb_,
+                         [self] { self->WorkerLoop(); },
+                         [self] { self->PublishFinal({}); });
+        });
     }
 }
 
@@ -177,6 +110,9 @@ void RealtimeAsrSession::FeedAudio(const float* pcm, size_t frames) {
 }
 
 void RealtimeAsrSession::End() {
+    // 先武装 End 总预算，再置 finished：worker 可能在任一时刻观察到 finished，
+    // 提前武装可保证它读到的预算已经生效。
+    endBudget_.Arm();
     state_->finished = true;
     if (audioChunks_) audioChunks_->Push(std::vector<int16_t>());
 }
@@ -188,14 +124,16 @@ void RealtimeAsrSession::Cancel() {
 
 void RealtimeAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
     if (workerThread_ && workerThread_->joinable()) {
-        auto start = std::chrono::steady_clock::now();
-        while (std::chrono::steady_clock::now() - start < timeout) {
-            std::this_thread::sleep_for(10ms);
-            if (!workerThread_->joinable()) { workerThread_->join(); return; }
+        if (workerThread_->get_id() == std::this_thread::get_id()) {
+            // worker 持有最后一个会话引用时，析构会在自身线程执行，不能 join 自身。
+            workerThread_->detach();
+        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
+            workerThread_->join();
+        } else {
+            FCITX_WARN() << "[voice-input:realtime] Join timeout session="
+                         << state_->sessionId;
+            workerThread_->detach();
         }
-        FCITX_WARN() << "[voice-input:realtime] Join timeout session="
-                     << state_->sessionId;
-        workerThread_->detach();
     }
     workerThread_.reset();
 }
@@ -205,74 +143,61 @@ void RealtimeAsrSession::WorkerLoop() {
     auto audioChunks = audioChunks_;  // keep queue alive
     auto cb = resultCb_;
     auto ecb = errorCb_;
-
-    auto buildAppendEvent = [this](const std::vector<int16_t>& pcm24k) -> std::string {
-        Json::Value ev;
-        ev["type"] = "input_audio_buffer.append";
-        std::vector<uint8_t> bytes(pcm24k.size() * 2);
-        std::memcpy(bytes.data(), pcm24k.data(), bytes.size());
-        ev["audio"] = Base64Encode(bytes.data(), bytes.size());
-        return JsonToString(ev);
+    auto reportError = [&](const std::string& message) {
+        NotifyAsrError(ecb, message, kLogTag, sid);
     };
-    auto buildCommitEvent = []() -> std::string {
-        Json::Value ev;
-        ev["type"] = "input_audio_buffer.commit";
-        return JsonToString(ev);
-    };
-    auto buildSessionUpdate = [this]() -> std::string {
-        Json::Value ev;
-        ev["type"] = "session.update";
-        if (!language_.empty()) {
-            ev["session"]["transcription"]["language"] = language_;
-        }
-        if (!modelName_.empty()) {
-            ev["session"]["transcription"]["model"] = modelName_;
-        }
-        return JsonToString(ev);
-    };
-
-    bool gotFinal = false;
-    bool endCommitSent = false;      // End commit 是否已发出（决定最终 item 判定）
     std::string fullTranscript;      // 会话级累积文本（整句，preedit 显示的依据）
     std::string currentTranscript;   // 当前 item 的 delta 累积
     std::vector<int16_t> pending24k;  // 提升到连接循环外，重连时保留未发送缓冲
 
     // 连接循环：处理首次连接 + 断线/30min 重连（保持同一 sessionId）
-    for (int attempt = 0; attempt < kMaxReconnectAttempts && !gotFinal; ++attempt) {
+    for (int attempt = 0;
+         attempt < kMaxReconnectAttempts && !terminal_.IsPublished(); ++attempt) {
         if (state_->cancelled) break;
 
-        CURL* curl = curl_easy_init();
+        CurlHeaders headers;
+        CurlHandle connection(curl_easy_init());
+        CURL* curl = connection.get();
         if (!curl) {
-            if (ecb) ecb("Failed to init curl");
-            if (cb) cb("", true, sid);
+            reportError("Failed to init curl");
+            PublishFinal({});
             return;
         }
 
-        struct curl_slist* headers = nullptr;
         std::string authHeader = "Authorization: Bearer " + apiKey_;
-        headers = curl_slist_append(headers, authHeader.c_str());
+        if (!headers.Append(authHeader)) {
+            reportError("Failed to allocate curl headers");
+            PublishFinal({});
+            return;
+        }
         // GA 接口无需 OpenAI-Beta 头
 
         curl_easy_setopt(curl, CURLOPT_URL, endpoint_.c_str());
-        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers);
+        curl_easy_setopt(curl, CURLOPT_HTTPHEADER, headers.Get());
         curl_easy_setopt(curl, CURLOPT_CONNECT_ONLY, 2L);
         curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 10L);
+        curl_easy_setopt(curl, CURLOPT_TIMEOUT, 15L);
         curl_easy_setopt(curl, CURLOPT_USERAGENT, "fcitx5-voice-input/0.1.0");
+        curl_easy_setopt(curl, CURLOPT_NOSIGNAL, 1L);
+        curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+        // 建连也响应 finished：End() 后重试连接没有意义，应立即交出终态
+        // （否则每次重连都要等满 CONNECTTIMEOUT，worker 会被 reaper detach）
+        connectAbort_ = WsAbort::CancelOrFinished(state_->cancelled, state_->finished);
+        curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, WsAbortProgressCallback);
+        curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &connectAbort_);
 
         CURLcode connectResult = curl_easy_perform(curl);
-        curl_slist_free_all(headers);
 
         if (state_->cancelled) {
-            curl_easy_cleanup(curl);
             break;
         }
         if (connectResult != CURLE_OK) {
             FCITX_ERROR() << "[voice-input:realtime] WS connect failed: "
                           << curl_easy_strerror(connectResult) << " attempt=" << attempt;
-            curl_easy_cleanup(curl);
+            connection.reset();
             if (attempt == kMaxReconnectAttempts - 1) {
-                if (ecb) ecb("Realtime connect failed: " + std::string(curl_easy_strerror(connectResult)));
-                if (cb) cb("", true, sid);
+                reportError("Realtime connect failed: " + std::string(curl_easy_strerror(connectResult)));
+                PublishFinal({});
                 return;
             }
             std::this_thread::sleep_for(1s);
@@ -282,67 +207,102 @@ void RealtimeAsrSession::WorkerLoop() {
         FCITX_INFO() << "[voice-input:realtime] WS connected session=" << sid;
 
         // 会话开始：发送 session.update（语言/模型提示）
-        SendWebSocketText(curl, buildSessionUpdate(), state_->cancelled);
+        SendWebSocketText(curl, BuildSessionUpdate(language_, modelName_),
+                          WsAbort::CancelOrFinished(state_->cancelled,
+                                                        state_->finished));
+        WsFrameReceiver receiver(CURLWS_TEXT);
 
         auto sessionStart = std::chrono::steady_clock::now();
         auto lastCommitTime = sessionStart;
         bool appendedSinceCommit = false;  // 自上次 commit 后是否 append 过音频
-        int commitsInFlight = 0;           // 在途 commit 数（重连后新连接重新计数）
+        // 在途 item 追踪（按 item_id，替代原先的计数器；见 RealtimeCommitTracker）
+        RealtimeCommitTracker commits;
+        // 最后一次收到服务端事件的时刻（用于「空闲超时」兜底）
+        auto lastServerEventAt = std::chrono::steady_clock::now();
+
+        // End 等待是否应因服务端空闲而结束（issue #44：固定 30s → 空闲超时）。
+        auto endWaitIdleExpired = [&] {
+            return std::chrono::steady_clock::now() - lastServerEventAt >=
+                   kEndIdleTimeout;
+        };
 
         // 处理服务端事件
-        auto handleServer = [&](std::chrono::milliseconds timeout) {
+        auto handleServer = [&](std::chrono::milliseconds timeout)
+            -> RealtimeServerOutcome {
             auto deadline = std::chrono::steady_clock::now() + timeout;
-            while (!state_->cancelled && !gotFinal &&
+            while (!state_->cancelled && !terminal_.IsPublished() &&
                    std::chrono::steady_clock::now() < deadline) {
-                std::string text;
-                RecvStatus r = ReceiveTextFrame(curl, text);
-                if (r == RecvStatus::Again) { std::this_thread::sleep_for(10ms); continue; }
-                if (r == RecvStatus::Closed) { gotFinal = true; return false; }
-                if (r == RecvStatus::Error) { if (ecb) ecb("WS recv error"); return false; }
+                WsMessageStatus r =
+                    ReceiveWsMessage(curl, receiver, kLogTag);
+                if (r == WsMessageStatus::Again) {
+                    std::this_thread::sleep_for(10ms);
+                    continue;
+                }
+                if (r == WsMessageStatus::Skipped) continue;
+                if (r == WsMessageStatus::Closed) {
+                    return RealtimeServerOutcome::TransportFailure;
+                }
+                if (r == WsMessageStatus::Error) {
+                    reportError("WS recv error");
+                    return RealtimeServerOutcome::TransportFailure;
+                }
+                lastServerEventAt = std::chrono::steady_clock::now();
+                ServerEvent event;
+                if (!ParseServerEvent(receiver.AsString(), event)) {
+                    reportError("Invalid Realtime event");
+                    PublishFinal({});
+                    return RealtimeServerOutcome::FinalReceived;
+                }
 
-                Json::Value json;
-                Json::Reader reader;
-                if (!reader.parse(text, json)) continue;
-
-                std::string type = json.get("type", "").asString();
-                if (type == "conversation.item.input_audio_transcription.delta") {
-                    currentTranscript += json.get("delta", "").asString();
+                if (event.type == realtime_protocol::EventType::Delta) {
+                    currentTranscript += event.text;
                     // preedit 显示整句累积：fullTranscript + 当前段增量
                     if (cb && !currentTranscript.empty()) {
                         std::string partial = fullTranscript + currentTranscript;
                         cb(partial, false, sid);
                     }
-                } else if (type == "conversation.item.input_audio_transcription.completed") {
-                    std::string transcript = json.get("transcript", "").asString();
-                    // 判定这是否最终 item：End commit 已发出 且 在途 commit 只剩这一个
-                    // （WS 事件有序保证旧周期 item 的 completed 先于最终 item 到达）
-                    bool isFinalItem = endCommitSent && commitsInFlight <= 1;
-                    if (commitsInFlight > 0) --commitsInFlight;
-                    fullTranscript += transcript;
+                } else if (event.type == realtime_protocol::EventType::Completed) {
+                    const bool isFinalItem = commits.OnCompleted(event.itemId);
+                    fullTranscript += event.text;
                     if (isFinalItem) {
                         // 最终结果（整句累积），上报 final 并结束会话
-                        if (cb && !fullTranscript.empty()) cb(fullTranscript, true, sid);
+                        PublishFinal(fullTranscript);
                         currentTranscript.clear();
-                        gotFinal = true;
-                        return false;
+                        return RealtimeServerOutcome::FinalReceived;
                     } else {
                         // 周期 commit（或在途旧 item）产生的转录 → 累加后作为 partial 刷新 preedit
                         // （pipeline 契约：每个会话仅一个 final，此处不得上报 final）
                         if (cb && !fullTranscript.empty()) cb(fullTranscript, false, sid);
                         currentTranscript.clear();
                     }
-                } else if (type == "conversation.item.input_audio_transcription.failed") {
-                    if (ecb) ecb("Transcription failed");
+                } else if (event.type == realtime_protocol::EventType::Failed) {
+                    // failed 事件带 item_id：只移除对应 item，避免误删其他在途 item
+                    commits.OnFailed(event.itemId);
                     currentTranscript.clear();
-                    if (commitsInFlight > 0) --commitsInFlight;  // 保持与 completed 一致的计数
+                    reportError("Transcription failed" +
+                                (event.error.empty() ? std::string() : ": " + event.error));
+                } else if (event.type == realtime_protocol::EventType::Committed) {
+                    // 服务端确认 commit：把将要生成转写的 item 记入在途集合。
+                    // 以服务端确认而非本地发送为准，避免把被服务端拒绝的 commit 计入；
+                    // End commit 的 item 另外记下 id，用于精确判定最终 item。
+                    commits.OnCommitted(event.itemId,
+                                        commits.EndCommitSent());
+                } else if (event.type == realtime_protocol::EventType::Error) {
+                    // 服务端错误必须可见（issue #44：原先完全静默，用户无法区分
+                    // 「网络慢」与「服务端拒绝」）。错误不会产生转写 item，
+                    // 故不计入在途集合，也无法（不应）靠它推进终态判定。
+                    FCITX_WARN() << "[voice-input:realtime] server error session=" << sid
+                                 << (event.error.empty() ? std::string() : ": " + event.error);
+                    reportError(event.error.empty() ? "Realtime server error" : event.error);
                 }
-                // 其他事件（response.*/error 等）忽略
+                // 其他事件（response.*/session.* 等）忽略
             }
-            return true;
+            return RealtimeServerOutcome::Continue;
         };
 
         bool reconnectNeeded = false;
-        while (!state_->cancelled && !gotFinal && !reconnectNeeded) {
+        while (!state_->cancelled && !terminal_.IsPublished() &&
+               !reconnectNeeded) {
             std::vector<int16_t> chunk;
             bool hasChunk = audioChunks->TryPop(chunk);
 
@@ -351,35 +311,41 @@ void RealtimeAsrSession::WorkerLoop() {
                 // 否则 commit 后尾部音频丢失），再提交最终段。
                 // 语音已结束，任何发送失败/超时都不重连（重连后空 chunk 已消费、End 分支
                 // 不会重试），直接以已累积文本兜底 final 退出。
+                // flush 与 commit 共用一份预算：End 路径总发送耗时上界 = 一份预算，
+                // 确保 End 能赶在 SessionReaper 的 15s JoinWithTimeout 之前返回。
+                const WsDeadline endBudget = endBudget_.Deadline();
                 if (!pending24k.empty() && !state_->cancelled) {
-                    if (!SendWebSocketText(curl, buildAppendEvent(pending24k), state_->cancelled)) {
+                    if (!SendWebSocketText(curl, BuildAppendEvent(pending24k),
+                                           WsAbort::CancelOnly(state_->cancelled),
+                                           endBudget)) {
                         FCITX_ERROR() << "[voice-input:realtime] End flush failed session=" << sid;
                         // 兜底 final 后经统一清理路径退出（break → CloseWebSocket + cleanup）
-                        if (cb) cb(fullTranscript, true, sid);
-                        gotFinal = true;
+                        PublishFinal(fullTranscript);
                         break;
                     }
                     pending24k.clear();
                 }
-                if (!SendWebSocketText(curl, buildCommitEvent(), state_->cancelled)) {
+                if (!SendWebSocketText(curl, BuildCommitEvent(),
+                                       WsAbort::CancelOnly(state_->cancelled),
+                                       endBudget)) {
                     FCITX_ERROR() << "[voice-input:realtime] End commit failed session=" << sid;
-                    if (cb) cb(fullTranscript, true, sid);
-                    gotFinal = true;
+                    PublishFinal(fullTranscript);
                     break;
                 }
-                endCommitSent = true;
-                ++commitsInFlight;
-                auto deadline = std::chrono::steady_clock::now() + 30s;
-                while (!state_->cancelled && !gotFinal &&
-                       std::chrono::steady_clock::now() < deadline) {
-                    if (!handleServer(50ms)) { gotFinal = true; break; }
+                commits.MarkEndCommitSent();
+                while (!state_->cancelled && !terminal_.IsPublished() &&
+                       !endBudget_.Expired() && !endWaitIdleExpired()) {
+                    const auto decision = DecideRealtimeServerOutcome(
+                        handleServer(50ms), true);
+                    if (decision.publishFallback) PublishFinal(fullTranscript);
+                    if (decision.stop) break;
                 }
-                if (!gotFinal && !state_->cancelled) {
-                    // 30s 超时仍未收到最终 completed → 以已累积文本兜底 final，
-                    // 并置 gotFinal 结束会话（否则 for 循环会重连后空转挂死）
+                if (!terminal_.IsPublished() && !state_->cancelled) {
+                    // End 等待结束（总预算耗尽或服务端空闲超时）仍未收到最终
+                    // completed → 以已累积文本兜底 final，并结束会话
+                    // （否则 for 循环会重连后空转挂死）。
                     FCITX_WARN() << "[voice-input:realtime] End wait timeout session=" << sid;
-                    if (cb) cb(fullTranscript, true, sid);
-                    gotFinal = true;
+                    PublishFinal(fullTranscript);
                 }
                 break;
             }
@@ -402,20 +368,30 @@ void RealtimeAsrSession::WorkerLoop() {
             auto elapsedSinceCommit = std::chrono::duration_cast<std::chrono::milliseconds>(
                 now - lastCommitTime).count();
             if (appendedSinceCommit && elapsedSinceCommit >= commitIntervalMs_) {
-                if (!SendWebSocketText(curl, buildCommitEvent(), state_->cancelled)) {
+                if (!SendWebSocketText(curl, BuildCommitEvent(),
+                                       WsAbort::CancelOrFinished(
+                                           state_->cancelled, state_->finished))) {
+                    // 中止可能来自 End()（finished 置位）：此时不能按传输失败处理
+                    // 而退出连接循环——End 的收尾路径（flush + commit + 等待终态）
+                    // 在循环内，误判会让语音尾部与最终结果一起丢失。回到循环顶部
+                    // 消费 End 哨兵即可。
+                    if (state_->finished || state_->cancelled) continue;
                     reconnectNeeded = true;
                     break;
                 }
                 lastCommitTime = now;
                 appendedSinceCommit = false;
-                ++commitsInFlight;
             }
 
             // 推送足够粒度的音频
             if (pending24k.size() >= kAppendChunkSamples && !state_->cancelled) {
                 size_t sendSize = (pending24k.size() / kAppendChunkSamples) * kAppendChunkSamples;
                 std::vector<int16_t> toSend(pending24k.begin(), pending24k.begin() + sendSize);
-                if (!SendWebSocketText(curl, buildAppendEvent(toSend), state_->cancelled)) {
+                if (!SendWebSocketText(curl, BuildAppendEvent(toSend),
+                                       WsAbort::CancelOrFinished(
+                                           state_->cancelled, state_->finished))) {
+                    // 同上：End() 触发的中止不是传输失败，交由 End 收尾路径处理。
+                    if (state_->finished || state_->cancelled) continue;
                     reconnectNeeded = true;
                     break;
                 }
@@ -431,8 +407,10 @@ void RealtimeAsrSession::WorkerLoop() {
                 std::chrono::steady_clock::now() - sessionStart).count();
             if (sessionAge >= kSessionMaxDuration.count() && appendedSinceCommit) {
                 FCITX_WARN() << "[voice-input:realtime] 30min session limit, reconnect";
-                if (SendWebSocketText(curl, buildCommitEvent(), state_->cancelled)) {
-                    ++commitsInFlight;
+                if (SendWebSocketText(curl, BuildCommitEvent(),
+                                      WsAbort::CancelOrFinished(
+                                          state_->cancelled, state_->finished))) {
+                    // 在途 item 由服务端的 input_audio_buffer.committed 确认后登记
                 } else {
                     FCITX_ERROR() << "[voice-input:realtime] 30min commit failed session=" << sid;
                 }
@@ -440,14 +418,26 @@ void RealtimeAsrSession::WorkerLoop() {
                 break;
             }
 
-            if (!handleServer(20ms)) { gotFinal = true; break; }
+            const auto decision =
+                DecideRealtimeServerOutcome(handleServer(20ms), false);
+            if (decision.reconnect) reconnectNeeded = true;
+            if (decision.stop || decision.reconnect) break;
             std::this_thread::sleep_for(5ms);
         }
 
         CloseWebSocket(curl);
-        curl_easy_cleanup(curl);
+        connection.reset();
 
-        if (state_->cancelled || gotFinal) break;
+        if (state_->cancelled || terminal_.IsPublished()) break;
+        if (reconnectNeeded && (state_->finished || endBudget_.Expired())) {
+            // 语音已结束（End）或 End 预算耗尽：不再重连。
+            // 重连只会再阻塞一轮发送/建连并让 worker 被 reaper detach（issue #42），
+            // 且 End 之后已无新音频需要发送，重连没有可交付的语义。
+            FCITX_WARN() << "[voice-input:realtime] End reached, skipping reconnect "
+                            "session=" << sid;
+            PublishFinal(fullTranscript);
+            break;
+        }
         if (reconnectNeeded) {
             FCITX_WARN() << "[voice-input:realtime] Reconnecting session=" << sid;
             // 重连后是全新服务端会话，旧 item 的 delta 上下文已失效：
@@ -462,9 +452,9 @@ void RealtimeAsrSession::WorkerLoop() {
         FCITX_DEBUG() << "[voice-input:realtime] Cancelled session=" << sid;
         return;
     }
-    if (!gotFinal) {
+    if (!terminal_.IsPublished()) {
         // 未收到最终转录（连接断开/失败）：以空 final 触发 pipeline 错误/清理分支
-        if (cb) cb("", true, sid);
+        PublishFinal({});
     }
 }
 
@@ -475,28 +465,23 @@ bool RealtimeAsrEngine::Init(const Config& config) {
     return true;
 }
 
-std::shared_ptr<AsrSession> RealtimeAsrEngine::StartSession() {
+AsrSessionStart RealtimeAsrEngine::StartSession() {
     uint64_t sid;
+    std::optional<uint64_t> cancelledSessionId;
     {
         std::lock_guard<std::mutex> lock(sessionsMutex_);
-        // 清理过期 weak_ptr，避免长期运行 map 无限增长
-        for (auto it = sessions_.begin(); it != sessions_.end(); ) {
-            if (it->second.expired()) it = sessions_.erase(it);
-            else ++it;
-        }
-        sid = nextSessionId_++;
+        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
+        sid = NextSessionId();
     }
 
     auto session = std::make_shared<RealtimeAsrSession>(config_, errorCb_, sid);
     session->SetResultCallback(resultCb_);
-    if (!session->GetState()->finished)
-        session->StartWorker();
 
     {
         std::lock_guard<std::mutex> lock(sessionsMutex_);
         sessions_[sid] = session;
     }
-    return session;
+    return {std::move(session), cancelledSessionId};
 }
 
 } // namespace fcitx

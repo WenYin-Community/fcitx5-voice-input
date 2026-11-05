@@ -10,6 +10,7 @@
 #include "asr_engine.h"
 #include "asr_session.h"
 #include "utils/thread_safe_queue.h"
+#include "utils/ws_frame_sender.h"
 
 namespace fcitx {
 
@@ -28,6 +29,12 @@ public:
 
 private:
     void WorkerLoop();
+    void PublishFinal(const std::string& transcript) {
+        if (state_->cancelled || finalPublished_) return;
+        finalPublished_ = true;
+        if (resultCb_) resultCb_(transcript, true, state_->sessionId);
+    }
+    bool finalPublished_ = false; // worker-only, includes exceptional exits
 
     // Config snapshot (copied at construction, safe for worker)
     std::string endpoint_;
@@ -46,12 +53,17 @@ private:
 
     std::shared_ptr<ThreadSafeQueue<std::vector<int16_t>>> audioChunks_;
     std::unique_ptr<std::thread> workerThread_;
+
+    // End 路径总预算（跨线程：End() 武装，worker 读取）
+    WsEndBudget endBudget_;
+    // 建连中止条件（clientp 生命周期需覆盖 curl_easy_perform）
+    WsAbort connectAbort_;
 };
 
 class VolcengineAsrEngine : public AsrEngine {
 public:
     bool Init(const Config& config) override;
-    std::shared_ptr<AsrSession> StartSession() override;
+    AsrSessionStart StartSession() override;
     const char* Name() const override { return "volcengine"; }
 
 private:

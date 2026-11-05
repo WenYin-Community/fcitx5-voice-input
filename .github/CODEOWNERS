@@ -1,0 +1,3 @@
+# 工作流配置须人工评审
+.github/workflows/**                          @devcxl
+.github/actions/**                            @devcxl

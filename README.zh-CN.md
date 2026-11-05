@@ -16,14 +16,14 @@
 
 </div>
 
-**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API 或火山引擎豆包流式语音进行识别。
+**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、火山引擎豆包流式语音或 Mistral Realtime 流式实时转录进行识别。
 
 ## 功能
 
-- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音，或小米 MiMo ASR）
+- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或小米 MiMo ASR）
 - Silero ONNX VAD 自动分段录音（免按键）
 - 可选按住说话（PTT）模式：按住热键录音，松开上屏
-- 说话过程中实时显示识别中间结果（火山引擎后端，或 OpenAI Realtime `ApiMode=realtime`）
+- 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime 后端支持）
 - 录音时状态栏显示音量电平条
 - 队列管道架构：音频采集 → VAD 分段 → ASR 识别 → EventDispatcher 上屏
 - 通过 `fcitx5-configtool` 图形化配置
@@ -37,7 +37,7 @@
 
 从 [Releases](https://github.com/WenYin-Community/fcitx5-voice-input/releases)
 下载对应发行版的包（文件名带发行版标识，如
-`fcitx5-voice-input_0.4.2_amd64_ubuntu-24.04.deb`）：
+`fcitx5-voice-input_0.6.0_amd64_ubuntu-24.04.deb`）：
 
 ```bash
 sudo apt install ./fcitx5-voice-input_*_ubuntu-24.04.deb   # Ubuntu / Debian
@@ -48,13 +48,17 @@ sudo dnf install ./fcitx5-voice-input-*_fedora-44.rpm     # Fedora / openSUSE
 > （可从 [onnxruntime releases](https://github.com/microsoft/onnxruntime/releases)
 > 获取），否则 addon 无法加载。
 
-#### Arch Linux
+#### [AUR (Arch Linux)](https://aur.archlinux.org/packages/fcitx5-voice-input)
 
-使用 [Releases](https://github.com/WenYin-Community/fcitx5-voice-input/releases)
-附件中的 `PKGBUILD` 与源码包构建：
+AUR 包在仓库外部单独维护：
 
 ```bash
-# 把 PKGBUILD 与源码包下载到同一目录后
+yay -S fcitx5-voice-input
+# 或
+paru -S fcitx5-voice-input
+# 或手动构建
+git clone https://aur.archlinux.org/fcitx5-voice-input.git
+cd fcitx5-voice-input
 makepkg -si
 ```
 
@@ -86,6 +90,10 @@ makepkg -si
 | `最短语音时长 (毫秒)` (`MinSpeechMs`) | 短于此长度的语音段直接丢弃，100–10000 | `300` |
 | `最长语音时长 (毫秒)` (`MaxSpeechMs`) | 超过此长度强制分段，1000–60000 | `30000` |
 
+`当前 ASR 后端` 可选值：`OpenAI 兼容 API（OpenAI、Groq 等）`、
+`WebSocket 流式（火山引擎豆包）`、`Chat Completions 格式（小米 MiMo）`、
+`Mistral Realtime`。
+
 在 `当前 ASR 后端` 中选择后端后，点击齿轮按钮 ⚙ 打开对应后端的配置页。
 
 #### OpenAI 后端（子配置）
@@ -96,29 +104,42 @@ makepkg -si
 | `API 密钥` (`ApiKey`) | API 密钥 | **（必填）** |
 | `语音模型` (`Model`) | 模型名 | `whisper-1` |
 | `输出语言` (`Language`) | 输出语言：`默认（自动）` / `English` / `中文` | `默认（自动）` |
+| `API 模式` (`ApiMode`) | `HTTP multipart /audio/transcriptions（Whisper API）`、`HTTP JSON /chat/completions（百炼、MiMo）` 或 `WebSocket 流式（OpenAI GPT Realtime）` | `HTTP multipart /audio/transcriptions（Whisper API）` |
+| `实时提交间隔 (毫秒)` (`CommitIntervalMs`) | Realtime 模式下的周期性提交间隔，1000–30000，使长句无停顿也能持续输出增量 | `5000` |
+| `发送 ITN 选项` (`EnableItn`) | chat 模式下是否发送 DashScope 扩展字段 `asr_options.enable_itn`；小米 MiMo 建议关闭（其接口仅定义 `language`） | `true` |
 | `LLM 后处理` (`LLMEnabled`) | 是否启用 LLM 后处理 | 关 |
 | `后处理 LLM 模型` (`LLMModel`) | 后处理模型（留空即禁用） | （空） |
 | `后处理系统提示词` (`LLMSystemPrompt`) | 后处理系统提示词 | （空） |
+| `流式后处理` (`LLMStream`) | LLM 流式输出 | 开 |
 | `无 LLM 时自动上屏` (`AutoCommit`) | 未配置 LLM 时直接上屏识别结果 | 开 |
-| `API 模式` (`ApiMode`) | `HTTP multipart /audio/transcriptions（Whisper API）`、`HTTP JSON /chat/completions（百炼、MiMo）` 或 `WebSocket 流式（OpenAI GPT Realtime）` | `HTTP multipart /audio/transcriptions（Whisper API）` |
-| `实时提交间隔 (毫秒)` (`CommitIntervalMs`) | Realtime 模式下的周期性提交间隔，1000–30000，使长句无停顿也能持续输出增量 | `5000` |
 
 在 `当前 ASR 后端` 中选择 `OpenAI 兼容 API（OpenAI、Groq 等）`，点击齿轮按钮，然后填入 API 密钥。支持所有 OpenAI 兼容服务，如：
 
 - [OpenAI](https://platform.openai.com/) — `https://api.openai.com/v1`
 - [Groq](https://console.groq.com/) — `https://api.groq.com/openai/v1`
 - [硅基流动 (SiliconFlow)](https://siliconflow.cn/) — `https://api.siliconflow.cn/v1`
+- [小米 MiMo](https://mimo.mi.com/docs/zh-CN/api/audio/Speech-Recognition) — `https://api.xiaomimimo.com/v1`
 - [阿里云百炼 (DashScope)](https://help.aliyun.com/zh/model-studio/qwen-asr-api-reference) — `https://dashscope.aliyuncs.com/compatible-mode/v1`
 
-  **注意：** 阿里云百炼使用的 `qwen3-asr-flash` 模型不走标准的 Whisper API，需要通过 Chat Completions 接口调用。使用时需将 `API 模式` 设为 `HTTP JSON /chat/completions（百炼、MiMo）`，并补充对应的 DashScope API 密钥。对应的配置文件写法：
+  **Chat 模式（OpenAI 兼容 Chat Completions）：** 百炼 `qwen3-asr-flash` 与小米 MiMo `mimo-v2.5-asr` 不走标准 Whisper API，需将 `API 模式` 设为 `HTTP JSON /chat/completions（百炼、MiMo）`；两者均为整段音频提交的分段转录，不做实时流式识别。MiMo 的 `asr_options` 仅定义 `language`，建议关闭 `EnableItn`。对应的配置文件写法：
   ```
+  # 阿里云百炼
   BaseUrl=https://dashscope.aliyuncs.com/compatible-mode/v1
   ApiKey=your_dashscope_api_key
   Model=qwen3-asr-flash
   ApiMode=chat
   Language=zh
   ```
-  百炼 ASR 的具体接口文档请参考[阿里云官方文档](https://help.aliyun.com/zh/model-studio/qwen-asr-api-reference)。
+  ```
+  # 小米 MiMo
+  BaseUrl=https://api.xiaomimimo.com/v1
+  ApiKey=your_mimo_api_key
+  Model=mimo-v2.5-asr
+  ApiMode=chat
+  Language=zh
+  EnableItn=false
+  ```
+  接口文档：[阿里云百炼](https://help.aliyun.com/zh/model-studio/qwen-asr-api-reference)、[小米 MiMo](https://mimo.mi.com/docs/zh-CN/api/audio/Speech-Recognition)。
 
   **Realtime 流式实时转录（可选）：** 将 `API 模式` 设为 `WebSocket 流式（OpenAI GPT Realtime）`，即可通过 OpenAI Realtime 转录会话实现**边说边出**增量识别结果（实时刷入候选框 preedit，说话结束提交上屏）。使用 OpenAI 官方账号时，模型推荐 `gpt-live-transcribe`（官方推荐，真正连续增量）或 `gpt-realtime-whisper`（兼容备选）。配置示例：
   ```
@@ -160,11 +181,25 @@ makepkg -si
 
 **故障排查：** 如果识别失败，在插件日志中查找 `X-Tt-Logid`，并提交给火山引擎技术支持。
 
+#### Mistral Realtime 后端（子配置）
+
+设置 `ActiveBackend=mistral`，点击齿轮按钮打开 Mistral 配置页。
+
+| 配置项 | 说明 | 默认值 |
+|--------|------|--------|
+| `BaseUrl` | API 地址 | `https://api.mistral.ai/v1` |
+| `ApiKey` | API Key | **（必填）** |
+| `Model` | 模型名 | `voxtral-mini-transcribe-realtime-2602` |
+| `CommitIntervalMs` | 周期性提交间隔 (ms)，长句无停顿也能持续出增量 | `5000` |
+| `TargetStreamingDelayMs` | 目标流式延迟 (ms, 0-1000)，越大延迟越低但增量更激进 | `0` |
+
+该后端通过 WebSocket 使用 [Mistral Realtime 转录 API](https://docs.mistral.ai/capabilities/transcription/)。音频以 16kHz PCM 直推（无需重采样）。`transcription.text.delta` 增量事件实时刷入 preedit，`transcription.done` 在说话结束时提交最终结果。断线自动重连并保持同一会话。
+
 ### 3. 使用
 
 1. 切换到 **Voice Input** 输入法
 2. 开始说话，VAD 自动检测人声并录音
-3. 使用**火山引擎**后端或 OpenAI `ApiMode=realtime` 时，说话过程中会实时显示识别中间结果
+3. 使用**火山引擎 / Mistral Realtime / OpenAI Realtime** 后端时，说话过程中会实时显示识别中间结果
 4. 停止说话（默认 800ms 静音超时），最终识别结果自动上屏
 5. 保持语音输入模式，继续说话可连续识别
 
@@ -214,22 +249,24 @@ sudo cmake --install build --prefix /usr
 
 ## 注意事项
 
-- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf` 和 `~/.config/fcitx5/conf/voiceinput-volcengine.conf` 中，请注意文件权限
-- **网络要求**：所有受支持的 ASR 后端均为云服务，需要网络连接
-- **音频设备**：启动时自动选择输入源（优先 `alsa_input.*`，跳过 monitor 与回声消除源）；配置界面暂不提供手动选择设备的选项
+- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-volcengine.conf` 和 `voiceinput-mistral.conf` 中，请注意文件权限
+- **网络要求**：OpenAI / 火山引擎 / Mistral 后端需要网络连接。本地 ASR 可通过 `AsrEngine` / `AsrSession` 接口后续扩展
+- **音频设备**：启动时自动选择系统音频输入设备（优先 `alsa_input.*` 麦克风，自动排除 Monitor 与回声消除源），暂不支持手动指定设备
 - **VAD 模型**：Silero VAD 模型通过 git submodule 分发（`third_party/silero-vad/`），编译时自动复制到安装目录。构建前务必执行 `git submodule update --init --recursive`
 - **PipeWire 用户**：PulseAudio 后端也能在 pipewire-pulse 下正常工作，仅在 PulseAudio 完全不可用时 fallback 到 PipeWire 直连
+- **本地 ASR**：暂未实现。代码提供了 `AsrEngine`（会话工厂）/ `AsrSession`（会话）抽象接口，后续可扩展本地引擎
 - **窗口切换**：快速切换窗口时插件使用延迟停止机制（200ms），不会频繁重启流水线。长时间切出后会自动停止
 
 ## 架构简介
 
 ```
-音频捕获线程 → FrameQueue → VAD Worker 线程 → SpeechEventQueue → ASR Worker 线程 → ResultQueue → EventDispatcher → commitString
+音频捕获线程 → FrameQueue → VAD Worker → SpeechEventQueue → ASR Dispatcher → AsrSession 会话 worker
+    → ResultCoordinator（结果保序 + 可选 LLM 后处理）→ ResultQueue → EventDispatcher → commitString
 
 SpeechEvent 类型: Begin（说话开始）→ Audio（32ms 帧，Pipeline 聚合到 200ms）→ End（静音）/ Cancel（语音太短丢弃）
 ```
 
-三个工作线程 + 主线程，通过 `ThreadSafeQueue` 连接各阶段。详见 [ARCHITECTURE.md](docs/architecture/ARCHITECTURE.md)。
+主线程 + 捕获线程 + VAD worker + 每语音段独立的会话 worker，通过 `ThreadSafeQueue` 连接各阶段。每句语音是一个 `AsrSession`（由 `AsrEngine::StartSession` 工厂创建），完成后由 `SessionReaper` 超时回收，并发结果按说话顺序保序上屏。详见 [ARCHITECTURE.md](docs/architecture/index.md)。
 
 ## 许可证
 

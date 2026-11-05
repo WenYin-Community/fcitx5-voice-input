@@ -3,8 +3,18 @@ name: ci
 on:
   push:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
   pull_request:
     branches: [main]
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+      - 'LICENSE'
+      - '.gitignore'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -101,8 +111,47 @@ jobs:
           onnx_strategy: download
           run_verify: "true"
 
-  # 回归防护：录音后端为可选依赖（CMake QUIET 探测），
-  # 确保缺失任一后端时仍能构建，且产物不引用缺失库的符号。
+  # 单元/集成测试：Ubuntu 24.04 的系统 libcurl 8.5 未编译 WebSocket 支持
+  # （`curl -V` 的 Protocols 无 ws），流式后端在该平台不可用；因此测试跑在
+  # 具备 WS 的发行版（ubuntu-26.04）上，避免协议级用例被永久跳过。
+  # 只构建与测试，不打包（打包由上面的 build 矩阵负责）。
+  tests:
+    name: unit & integration tests
+    runs-on: ubuntu-latest
+    container: ubuntu:26.04
+    steps:
+      - name: Install git (container bootstrap)
+        shell: bash
+        run: apt-get update -qq && apt-get install -y -qq git
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - name: Bootstrap ubuntu-26.04
+        shell: bash
+        env:
+          ONNX_STRATEGY: system
+        run: bash "${GITHUB_WORKSPACE}/.github/actions/build/distro/ubuntu-26.04.sh"
+
+      - name: Configure
+        shell: bash
+        run: >-
+          cmake -B build
+          -DCMAKE_BUILD_TYPE=Release
+          -DCMAKE_INSTALL_PREFIX=/usr
+          -DBUILD_TESTS=ON
+
+      - name: Compile
+        shell: bash
+        run: cmake --build build -j"$(nproc)"
+
+      - name: Run tests
+        shell: bash
+        run: ctest --test-dir build --output-on-failure
+
+  # 回归防护：PulseAudio 是必需基线，PipeWire 为可选回退，
+  # 确保缺失 PipeWire 时仍能构建，且产物不引用 PipeWire 符号。
   build-no-pipewire:
     name: build without PipeWire
     runs-on: ubuntu-24.04
@@ -126,40 +175,3 @@ jobs:
           fi
           echo "OK: PipeWire backend excluded, PulseAudio only"
 
-  # Arch 包：archlinux 容器内直跑 makepkg（无 Docker daemon）
-  arch:
-    name: build (archlinux)
-    runs-on: ubuntu-latest
-    container: archlinux
-    steps:
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: pacman -Syu --noconfirm git
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - name: Install build dependencies
-        shell: bash
-        run: |
-          pacman -Syu --noconfirm base-devel git cmake pkg-config gettext \
-            fcitx5 pipewire libpulse jsoncpp curl onnxruntime-cpu
-
-      # prepare.sh 用 git archive 生成源码包；容器内 checkout 文件属主与 git 用户
-      # 可能不一致（宿主挂载场景），显式声明 safe.directory 避免 dubious ownership
-      - name: Mark workspace as safe for git
-        shell: bash
-        run: git config --global --add safe.directory "${GITHUB_WORKSPACE}"
-
-      - uses: ./.github/actions/aur
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-arch
-          path: |
-            dist/aur/*.pkg.tar.zst
-            dist/aur/PKGBUILD
-            dist/aur/src/*.tar.gz
-          if-no-files-found: error
-          retention-days: 1

@@ -6,3 +6,14 @@ dist/
 .codegraph/
 .worktree/
 .opencode/
+
+# VitePress
+docs/node_modules/
+docs/.vitepress/cache/
+docs/.vitepress/dist/
+
+# 本地 agent skill 工作区与元数据
+.agents/
+
+# 本地预留目录（未注册为 submodule）
+third_party/sherpa-onnx/

@@ -28,6 +28,7 @@
 
 #include "asr/openai_asr.h"
 #include "asr/realtime_asr.h"
+#include "asr/mistral_asr.h"
 #include "asr/volcengine_asr.h"
 #include "llm/llm_client.h"
 
@@ -72,9 +73,39 @@ VoiceInputEngine::VoiceInputEngine(Instance* instance)
     fcitx::registerDomain(FCITX_GETTEXT_DOMAIN, VOICE_INPUT_LOCALE_DIR);
     eventDispatcher_.attach(&instance_->eventLoop());
     reloadConfig();
+    // Core calls deactivate with the original FocusOut/SwitchInputMethod event
+    // (fcitx5 5.1.22 instance.cpp), not its later notification event.
+    eventWatchers_.push_back(instance_->watchEvent(
+        EventType::InputContextDestroyed, EventWatcherPhase::PreInputMethod,
+        [this](Event& event) {
+            auto& contextEvent = static_cast<InputContextEvent&>(event);
+            if (activeIc_.get() == contextEvent.inputContext()) {
+                pendingPreeditText_.clear();
+                DeactivateContext(true);
+            }
+        }));
+    eventWatchers_.push_back(instance_->watchEvent(
+        EventType::InputContextSwitchInputMethod, EventWatcherPhase::PostInputMethod,
+        [this](Event& event) {
+            auto& switched = static_cast<InputContextSwitchInputMethodEvent&>(event);
+            // Core skips engine callbacks for unfocused contexts. This also
+            // catches an explicit tray/remote switch after opening the mixer.
+            // Other contexts' non-voice switches do not own this capture stream.
+            if (switched.oldInputMethod() == "voiceinput" &&
+                captureOwnerIc_.get() == switched.inputContext() &&
+                instance_->inputMethod(switched.inputContext()) != "voiceinput") {
+                DeactivateContext(false);
+            }
+        }));
+    eventWatchers_.push_back(instance_->watchEvent(
+        EventType::InputMethodGroupAboutToChange, EventWatcherPhase::PostInputMethod,
+        [this](Event&) {
+            if (initialized_) DeactivateContext(false);
+        }));
 }
 
 VoiceInputEngine::~VoiceInputEngine() {
+    eventWatchers_.clear();
     pipeline_->Abort();
     eventDispatcher_.detach();
 }
@@ -83,6 +114,7 @@ void VoiceInputEngine::reloadConfig() {
     readAsIni(config_, "conf/voiceinput.conf");
     readAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
     readAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
+    readAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
     FCITX_INFO() << "[voice-input] reloadConfig: backend="
                  << *config_.activeBackend;
 }
@@ -111,6 +143,9 @@ const Configuration* VoiceInputEngine::getSubConfig(
     if (path == "asr/volcengine") {
         return &volcengineConfig_;
     }
+    if (path == "asr/mistral") {
+        return &mistralConfig_;
+    }
     FCITX_WARN() << "[voice-input] getSubConfig: unknown path=" << path;
     return nullptr;
 }
@@ -128,6 +163,11 @@ void VoiceInputEngine::setSubConfig(const std::string& path,
         safeSaveAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
         RestrictConfigFilePermissions("conf/voiceinput-volcengine.conf");
         FCITX_INFO() << "[voice-input] Saved volcengine sub-config";
+    } else if (path == "asr/mistral") {
+        mistralConfig_.load(rawConfig, true);
+        safeSaveAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
+        RestrictConfigFilePermissions("conf/voiceinput-mistral.conf");
+        FCITX_INFO() << "[voice-input] Saved mistral sub-config";
     }
 
     if (initialized_) {
@@ -140,9 +180,11 @@ void VoiceInputEngine::activate(const InputMethodEntry& entry,
     FCITX_UNUSED(entry);
     FCITX_UNUSED(event);
     InitializeIfNeeded();
-    activeIc_ = event.inputContext();
+    activeIc_ = event.inputContext()->watch();
+    captureOwnerIc_ = event.inputContext()->watch();
+    pendingPreeditText_.clear();
+    pendingPreeditUtteranceId_ = 0;
     uint64_t generation = activeGeneration_.fetch_add(1) + 1;
-    pendingStopGeneration_ = generation;
     sessionGeneration_.store(generation);
 
     pipeline_->SetGeneration(generation);
@@ -161,7 +203,7 @@ void VoiceInputEngine::activate(const InputMethodEntry& entry,
                  << " wasRunning=" << wasRunning
                  << " ptt=" << isPTT
                  << " ready=" << ready
-                 << " ic=" << (activeIc_ != nullptr);
+                 << " ic=" << (activeIc_.get() != nullptr);
 
     statusText_.clear();
     // 引擎/采集未就绪时必须如实告知，否则按热键毫无反应且界面仍显示就绪
@@ -177,36 +219,30 @@ void VoiceInputEngine::activate(const InputMethodEntry& entry,
 void VoiceInputEngine::deactivate(const InputMethodEntry& entry,
                                   InputContextEvent& event) {
     FCITX_UNUSED(entry);
-    FCITX_UNUSED(event);
-    uint64_t generation = activeGeneration_.fetch_add(1) + 1;
-    pendingStopGeneration_ = generation;
+    if (captureOwnerIc_.get() != event.inputContext()) return;
+    DeactivateContext(event.type() == EventType::InputContextFocusOut);
+}
 
-    FCITX_INFO() << "[voice-input] Deactivate: gen=" << generation;
+void VoiceInputEngine::DeactivateContext(bool keepCapture) {
+    uint64_t generation = activeGeneration_.fetch_add(1) + 1;
+    sessionGeneration_.store(0);
+
+    FCITX_INFO() << "[voice-input] Deactivate: gen=" << generation
+                 << " keepCapture=" << keepCapture;
 
     pttActive_ = false;
     awaitingResult_ = false;
     pttDelayedStopEvent_.reset();
     recording_.store(false);
     ClearUI();
+    activeIc_.unwatch();
 
-    delayedStopEvent_ = instance_->eventLoop().addTimeEvent(
-        CLOCK_MONOTONIC,
-        now(CLOCK_MONOTONIC) + 200000,
-        0,
-        [this, generation](EventSourceTime*, uint64_t) {
-            if (pendingStopGeneration_ != generation) {
-                FCITX_INFO() << "[voice-input] DelayedStop: cancelled gen="
-                             << generation;
-                return true;
-            }
-            FCITX_INFO() << "[voice-input] DelayedStop: executing gen="
-                         << generation;
-            sessionGeneration_.store(0);
-            pipeline_->Stop();
-            activeIc_ = nullptr;
-            return true;
-        });
-    delayedStopEvent_->setOneShot();
+    if (keepCapture) {
+        pipeline_->Pause();
+    } else {
+        pipeline_->Stop();
+        captureOwnerIc_.unwatch();
+    }
 }
 
 std::vector<InputMethodEntry> VoiceInputEngine::listInputMethods() {
@@ -222,10 +258,12 @@ void VoiceInputEngine::keyEvent(const InputMethodEntry& entry,
     FCITX_UNUSED(entry);
 
     // Commit pending preedit on any key press
-    if (!pendingPreeditText_.empty() && activeIc_ && !keyEvent.isRelease()) {
-        activeIc_->commitString(pendingPreeditText_);
-        activeIc_->inputPanel().reset();
-        activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
+    auto* ic = activeIc_.get();
+    if (!pendingPreeditText_.empty() && ic && ic == keyEvent.inputContext() &&
+        !keyEvent.isRelease()) {
+        ic->commitString(pendingPreeditText_);
+        ic->inputPanel().reset();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         SetStatus(_("语音输入就绪"));
         pendingPreeditText_.clear();
         pendingPreeditUtteranceId_ = 0;
@@ -317,142 +355,38 @@ void VoiceInputEngine::OnAsrResult(const std::string& text) {
     });
 }
 
-void VoiceInputEngine::PollResults() {
-    auto& queue = pipeline_->ResultQueue();
-    AsrResult result;
-    while (queue.TryPop(result)) {
-        bool valid = (!result.text.empty() || result.isError)
-                  && result.generation != 0
-                  && activeGeneration_.load() == result.generation
-                  && activeIc_ != nullptr;
-
-        FCITX_DEBUG() << "[voice-input] PollResult:"
-                     << " text=\"" << result.text << "\""
-                     << " gen=" << result.generation
-                     << " activeGen=" << activeGeneration_.load()
-                     << " uid=" << result.utteranceId
-                     << " pendingUid=" << pendingPreeditUtteranceId_
-                     << " refined=" << result.isLLMRefined
-                     << " error=" << result.isError
-                     << " valid=" << valid;
-
-        if (valid) {
-            if (result.isError) {
-                FCITX_WARN() << "[voice-input] PollResult: ASR error uid="
-                             << result.utteranceId;
-                activeIc_->inputPanel().reset();
-                activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                std::string msg = _("语音识别失败");
-                if (!result.errorText.empty()) {
-                    std::string detail = result.errorText;
-                    if (detail.size() > 60) detail = detail.substr(0, 60) + "...";
-                    msg += ": " + detail;
-                }
-                awaitingResult_ = false;
-                SetStatus(msg);
-                continue;
-            }
-            if (result.isLLMRefined) {
-                if (result.isPartial) {
-                    // Streaming partial: update preedit in-place
-                    if (result.utteranceId == pendingPreeditUtteranceId_) {
-                        activeIc_->inputPanel().setPreedit(Text(result.text));
-                        activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                        statusText_ = result.text;
-                        activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
-                    }
-                } else if (result.utteranceId == pendingPreeditUtteranceId_) {
-                    FCITX_DEBUG() << "[voice-input] LLM commit: uid="
-                                  << result.utteranceId
-                                  << " len=" << result.text.size();
-                    activeIc_->commitString(result.text);
-                    activeIc_->inputPanel().reset();
-                    activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                    awaitingResult_ = false;
-                    SetStatus(_("语音输入就绪"));
-                    pendingPreeditText_.clear();
-                    pendingPreeditUtteranceId_ = 0;
-                } else {
-                    FCITX_DEBUG() << "[voice-input] LLM stale skip: uid="
-                                  << result.utteranceId
-                                  << " pendingUid=" << pendingPreeditUtteranceId_;
-                }
-            } else {
-                bool llmActive = openaiConfig_.llmEnabled.value()
-                              && !openaiConfig_.llmModel.value().empty();
-                FCITX_DEBUG() << "[voice-input] Preedit: uid=" << result.utteranceId
-                             << " len=" << result.text.size()
-                             << " llmActive=" << llmActive;
-
-                if (result.isPartial) {
-                    activeIc_->inputPanel().setPreedit(Text(result.text));
-                    activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                    statusText_ = result.text;
-                    activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
-                    continue;
-                }
-
-                if (llmActive) {
-                    activeIc_->inputPanel().setPreedit(Text(result.text));
-                    activeIc_->inputPanel().setAuxDown(Text(_("修正中...")));
-                    statusText_ = result.text;
-                    activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                    activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
-                    pendingPreeditText_ = result.text;
-                    pendingPreeditUtteranceId_ = result.utteranceId;
-                } else if (openaiConfig_.autoCommit.value()) {
-                    activeIc_->commitString(result.text);
-                    activeIc_->inputPanel().reset();
-                    activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                    awaitingResult_ = false;
-                    SetStatus(_("语音输入就绪"));
-                    pendingPreeditText_.clear();
-                    pendingPreeditUtteranceId_ = 0;
-                } else {
-                    activeIc_->inputPanel().setPreedit(Text(result.text));
-                    statusText_ = result.text;
-                    activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-                    activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
-                    pendingPreeditText_ = result.text;
-                    pendingPreeditUtteranceId_ = result.utteranceId;
-                }
-            }
-        }
-    }
-}
-
 void VoiceInputEngine::SetStatus(const std::string& text) {
-    eventDispatcher_.schedule([this, text]() {
+    uint64_t generation = activeGeneration_.load();
+    auto context = activeIc_;
+    eventDispatcher_.schedule([this, text, generation, context]() {
+        if (activeGeneration_.load() != generation) return;
         statusText_ = text;
-        if (activeIc_) {
-            activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
+        if (auto* ic = context.get()) {
+            ic->updateUserInterface(UserInterfaceComponent::StatusArea);
         }
     });
 }
 
 void VoiceInputEngine::ClearUI() {
-    uint64_t gen = activeGeneration_.load();
-    eventDispatcher_.schedule([this, gen]() {
-        if (activeGeneration_.load() != gen) return;
-        statusText_.clear();
-        if (activeIc_) {
-            // Commit pending preedit before clearing
-            if (!pendingPreeditText_.empty()) {
-                activeIc_->commitString(pendingPreeditText_);
-                pendingPreeditText_.clear();
-                pendingPreeditUtteranceId_ = 0;
-            }
-            activeIc_->inputPanel().reset();
-            activeIc_->updateUserInterface(UserInterfaceComponent::InputPanel);
-            activeIc_->updateUserInterface(UserInterfaceComponent::StatusArea);
+    // deactivate already runs on the main thread. Finish the old context now:
+    // deferring this until dispatch can commit its preedit to a new context.
+    statusText_.clear();
+    if (auto* ic = activeIc_.get()) {
+        if (!pendingPreeditText_.empty()) {
+            ic->commitString(pendingPreeditText_);
         }
-    });
+        ic->inputPanel().reset();
+        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+        ic->updateUserInterface(UserInterfaceComponent::StatusArea);
+    }
+    pendingPreeditText_.clear();
+    pendingPreeditUtteranceId_ = 0;
 }
 
 std::string VoiceInputEngine::subModeLabelImpl(const InputMethodEntry& entry,
                                                 InputContext& ic) {
     FCITX_UNUSED(entry);
-    if (&ic == activeIc_ && !statusText_.empty()) {
+    if (&ic == activeIc_.get() && !statusText_.empty()) {
         return statusText_;
     }
     return {};
@@ -487,6 +421,22 @@ std::unique_ptr<AsrEngine> VoiceInputEngine::CreateAsrEngine() {
                      << asrConfig.apiEndpoint
                      << " apiKey=" << (asrConfig.apiKey.empty() ? "(empty)" : "***");
         asr = std::make_unique<VolcengineAsrEngine>();
+    } else if (backend == "mistral") {
+        asrConfig.apiEndpoint = *mistralConfig_.baseUrl;
+        if (EndpointUsesPlaintext(asrConfig.apiEndpoint)) {
+            FCITX_WARN() << "[voice-input] Mistral endpoint is not TLS, "
+                         << "API credentials will be sent in plaintext: "
+                         << asrConfig.apiEndpoint;
+        }
+        asrConfig.apiKey = *mistralConfig_.apiKey;
+        asrConfig.modelName = *mistralConfig_.model;
+        asrConfig.commitIntervalMs = *mistralConfig_.commitIntervalMs;
+        asrConfig.targetStreamingDelayMs = *mistralConfig_.targetStreamingDelayMs;
+        FCITX_INFO() << "[voice-input] Mistral config: endpoint="
+                     << asrConfig.apiEndpoint
+                     << " model=" << asrConfig.modelName
+                     << " delay=" << asrConfig.targetStreamingDelayMs;
+        asr = std::make_unique<MistralAsrEngine>();
     } else {
         asrConfig.apiEndpoint = *openaiConfig_.baseUrl;
         if (EndpointUsesPlaintext(asrConfig.apiEndpoint)) {
@@ -497,6 +447,7 @@ std::unique_ptr<AsrEngine> VoiceInputEngine::CreateAsrEngine() {
         asrConfig.apiKey = *openaiConfig_.apiKey;
         asrConfig.modelName = *openaiConfig_.model;
         asrConfig.apiMode = *openaiConfig_.apiMode;
+        asrConfig.enableItn = *openaiConfig_.enableItn;
         asrConfig.commitIntervalMs = *openaiConfig_.commitIntervalMs;
         auto language = *openaiConfig_.language;
         if (language == "auto") {
@@ -525,7 +476,8 @@ std::unique_ptr<AsrEngine> VoiceInputEngine::CreateAsrEngine() {
         FCITX_INFO() << "[voice-input] OpenAI config: endpoint="
                      << asrConfig.apiEndpoint
                      << " model=" << asrConfig.modelName
-                     << " apiMode=" << asrConfig.apiMode;
+                     << " apiMode=" << asrConfig.apiMode
+                     << " enableItn=" << asrConfig.enableItn;
         if (asrConfig.apiMode == "realtime") {
             asr = std::make_unique<RealtimeAsrEngine>();
         } else {
@@ -557,6 +509,7 @@ void VoiceInputEngine::ReloadActiveAsrClient() {
 void VoiceInputEngine::ReloadLLMClient() {
     bool llmEnabled = openaiConfig_.llmEnabled.value();
     std::string llmModel = openaiConfig_.llmModel.value();
+    pipeline_->SetLLMStream(openaiConfig_.llmStream.value());
     if (!llmEnabled || llmModel.empty()) {
         pipeline_->SetLLMClient(nullptr);
         return;
@@ -588,26 +541,7 @@ void VoiceInputEngine::InitializeIfNeeded() {
         });
 
     pipeline_->SetVadStatusCallback(
-        [this](bool speaking) {
-            if (speaking) {
-                recording_.store(true);
-                SetStatus(_("正在录音中..."));
-                eventDispatcher_.schedule([this]() {
-                    if (!activeIc_) return;
-                    activeIc_->inputPanel().setPreedit(Text(" "));
-                    activeIc_->inputPanel().setAuxDown(Text(_("正在录音中...")));
-                    activeIc_->updateUserInterface(
-                        UserInterfaceComponent::InputPanel);
-                });
-            } else {
-                recording_.store(false);
-                // 松手后仍可能有一次 End 回调；此时应保持「识别中…」，
-                // 否则状态会先跳到就绪再被结果刷新，看起来像识别没发生
-                if (!awaitingResult_) {
-                    SetStatus(_("语音输入就绪"));
-                }
-            }
-        });
+        [this](bool speaking) { OnVadStatus(speaking); });
 
     pipeline_->SetLevelCallback(
         [this](int level) {

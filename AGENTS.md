@@ -33,25 +33,35 @@ src/addon/
 ├── types.h                # AudioFrame/SpeechEvent/AsrResult 类型定义
 ├── voiceinput.conf.in     # addon 配置模板（@PROJECT_VERSION@ 替换）
 ├── config/
-│   └── voiceinput-config.h   # FCITX_CONFIGURATION 宏定义配置键
+│   └── voiceinput-config.h   # FCITX_CONFIGURATION 宏配置（4 个子配置块：全局/OpenAI/Mistral/Volcengine）
 ├── capture/audio_capture.h      # 音频捕获抽象接口
 ├── capture/pulse_audio_capture.cpp/.h  # PulseAudio 音频捕获（优先，直推 FrameQueue）
 ├── capture/pipewire_capture.cpp/.h  # PipeWire 音频捕获（fallback, ringbuffer+drain thread）
 ├── vad/silero_vad.cpp/.h   # Silero ONNX 封装（int16 输入, predict() 返回概率）
 ├── vad/vad.cpp/.h         # VADWorker（Idle/Speaking 状态机, pre-roll, 队列消费/生产）
-├── pipeline/pipeline.cpp/.h   # 管道编排（FrameQueue/SpeechEventQueue/ResultQueue + 3 worker 线程）
+├── pipeline/
+│   ├── pipeline.cpp/.h        # 管道编排（FrameQueue/SpeechEventQueue + 分发/回收线程）
+│   ├── result_coordinator.cpp/.h  # 结果汇聚：保序 + LLM 后处理 + generation 过滤
+│   └── ordered_result_buffer.h    # 并发会话结果按 utteranceId 保序
 ├── asr/
-│   ├── asr_engine.cpp/.h   # AsrEngine 抽象接口（StartSession 工厂）
-│   ├── asr_session.h       # AsrSession 接口（FeedAudio/End/Cancel）
-│   ├── openai_asr.cpp/.h   # OpenAI 兼容 ASR（whisper / chat 模式）
-│   ├── realtime_asr.cpp/.h # OpenAI Realtime 流式（WS, 16k→24k）
-│   ├── volcengine_asr.cpp/.h # 火山引擎豆包流式 ASR（WS）
-│   ├── session_reaper.cpp/.h # 游离会话回收线程
-│   └── utils/base64.cpp/.h # base64（chat 模式 data URI、realtime 音频）
-├── llm/llm_client.cpp/.h   # LLM 后处理客户端（OpenAI 兼容 chat）
+│   ├── asr_engine.h / asr_engine.cpp  # 引擎工厂抽象（StartSession 返回 AsrSessionStart）
+│   ├── asr_session.h               # 会话抽象（FeedAudio/End/Cancel/StartWorker/JoinWithTimeout）
+│   ├── session_reaper.cpp/.h       # 会话回收线程（JoinWithTimeout 防僵尸线程）
+│   ├── openai_asr.cpp/.h           # OpenAI 兼容引擎（whisper/chat/realtime，默认后端）
+│   ├── realtime_asr.cpp/.h         # OpenAI Realtime WS 会话（16k→24k 上采样、周期 commit）
+│   ├── volcengine_asr.cpp/.h       # 火山引擎豆包引擎（WS 流式）
+│   ├── mistral_asr.cpp/.h          # Mistral Realtime 引擎（WS 流式）
+│   └── utils/                      # ASR 内部工具
+│       ├── base64.cpp/.h       # Base64 编解码
+│       ├── ws_frame_receiver.h # WS 消息重组（跨 TCP 分片保留已收前缀）
+│       ├── ws_frame_sender.h   # WS 发送（单次预算内失败）
+│       └── ws_deadline.h       # 发送/建连截止时间与中止条件
+├── llm/
+│   ├── llm_client.cpp/.h          # LLM 后处理（流式/非流式，generation 取消）
+│   └── llm_request_cancellation.h
 └── utils/
     ├── audio_buffer.h     # Lock-free SPSC ring buffer（仅 PipeWire 内部使用）
-    └── thread_safe_queue.h   # mutex + condition_variable 队列（Frame/SpeechEvent/Result）
+    └── thread_safe_queue.h   # mutex + condition_variable 队列（Frame/SpeechEvent，有界）
 po/
 └── zh_CN.po             # 中文翻译文件
 ```
@@ -68,39 +78,39 @@ po/
 - **Ring buffer**: `Clear()` 被故意省略（与 PipeWire 回调 data race），清空用 `Read()` drain 模式
 - **音频格式统一**: 16kHz mono, int16, 512 samples/window (32ms)
 - **VAD**: 仅 Silero ONNX, predict() 返回 0~1 概率, Idle/Speaking 状态机
-- **Pipeline 管道**: FrameQueue → VADWorker → SpeechEventQueue → ASRWorker → ResultQueue → eventDispatcher → 主线程
+- **Pipeline 管道**: FrameQueue → VADWorker → SpeechEventQueue → AsrDispatcherLoop → AsrSession worker → ResultCoordinator(保序/LLM) → ResultQueue → eventDispatcher → 主线程
+- **WS 收发有界**: 收包用 `WsFrameReceiver`（跨分片保留前缀）；发送用 `SendWsMessage` + `WsDeadline`（单次预算）；`End()` 武装 `WsEndBudget`（总预算）保证收尾路径在 `SessionReaper` 的 15s join 内收敛，且 End 后不重连
 - **Config 热加载**: `setConfig()` → `voiceinput.conf` 保存 + `pipeline_->SetConfig()`
 - **交互方式**: 切换到 Voice Input 即启动 pipeline；VAD 检测到人声分段，静音后提交 ASR；主线程 eventDispatcher 接收结果 commit
 
 ## 与 ARCHITECTURE.md 的关系
 
-ARCHITECTURE.md 已与代码同步。文档中仍标为待实现的超前功能（Command 引擎、场景系统等）属 Route Map 规划，非代码与文档的不一致。
+项目文档位于 `docs/` 文档站（VitePress）：`docs/architecture/index.md`（ARCHITECTURE，当前实现，与代码同步）。
+`docs/architecture/v4-asr-session-model.md`（AsrSession 详细设计，已实现）、
+`docs/architecture/adr/`（ADR 历史决策）与 `docs/architecture/reviews/`（评审记录）。
+
+ARCHITECTURE.md 已同步至 v4 会话模型。[路线图](docs/roadmap.md)中标记为待实现的超前功能（本地 ASR、Command 引擎、场景系统、热词优化）仍是代码与文档的一致状态；LLM 后处理、多发行版打包与单元测试（`tests/` + CI verify job 的 `ctest`）已实现。
 
 ## CI
 
 GitHub Actions（详见 `.github/workflows/` 与 `.github/actions/build/distro/*.sh`）：
 
 - `ci.yml`：PR/push 触发。**6 发行版容器矩阵**（ubuntu-24.04 / ubuntu-26.04 /
-debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），每发行版在原生容器内
-构建原生包（DEB/RPM）；Arch 由独立的 arch job 在 archlinux 容器内直跑 makepkg
-（pkg.tar.zst）。另含链接校验（nm/readelf/dlopen smoke，仅 verify job 跑一次）
-与 build-no-pipewire 回归防护 job；每个发行版构建都跑 ctest 单元测试。
+debian-12 / debian-13 / fedora-44 / opensuse-tumbleweed），每发行版在
+原生容器内构建原生包（DEB/RPM）；另含链接校验（nm/readelf/dlopen
+smoke，仅 verify job 跑一次）与 build-no-pipewire 回归防护 job；
+ubuntu-26.04 job 以 `-DBUILD_TESTS=ON` 构建并跑 ctest。
 - `release.yml`：tag `v*` 触发。复用同一构建矩阵，`softprops/action-gh-release`
-  v3 生成 draft release（含全部发行版产物 + PKGBUILD 与 Arch 源码包）。
-  **不推送任何发行版仓库**：AUR 上的同名包由上游维护（非本项目），COPR 任务
-  已移除，两者都不再随发版自动发布。
+  v3 生成 draft release（含全部发行版 DEB/RPM 产物）。
 - onnxruntime 双策略：`system`（发行版系统包，DEB 开 dpkg-shlibdeps 自动依赖，
   RPM 由 rpmbuild 自动依赖）或 `download`（upstream release 1.28.0，缓存加速）。
-- Arch 包：archlinux 容器内直跑 makepkg（无 Docker daemon）。
 
-单元测试在 `tests/`（`test_main.cpp`，34 个用例），由 build action 的
+单元测试在 `tests/`（`test_main.cpp` 的本地用例 + 上游按模块拆分的测试文件），由 build action 的
 `ctest --test-dir build` 执行。
 
 ## 打包
 
-- Arch: `aur/PKGBUILD` 作为 Arch 构建配方与 release 附件（不再推送 AUR）。
-  依赖 fcitx5/jsoncpp/curl/onnxruntime-cpu/zlib，录音后端为 optdepends；
-  Silero 模型作为固定 commit 的独立 source 下载，标签归档不含子模块。
+- Arch: AUR 包在仓库外部单独维护（https://aur.archlinux.org/packages/fcitx5-voice-input），不在 CI/Release 中构建
 - RPM: CPack 自动生成（`release.yml` 的构建矩阵）；另有独立 spec
   `rpm/fcitx5-voice-input.spec`，可手工 `rpmbuild` 出 SRPM/RPM，模型走 `Source1`。
-- DEB: CPack 自动生成。
+- DEB: CPack 自动生成

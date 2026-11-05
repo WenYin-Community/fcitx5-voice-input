@@ -3,9 +3,9 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.4.2
+Version:        0.6.0
 Release:        1%{?dist}
-Summary:        Fcitx5 voice input addon with OpenAI-compatible and Volcengine Doubao ASR
+Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
 URL:            https://github.com/WenYin-Community/fcitx5-voice-input
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
@@ -67,6 +67,12 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.0-1
+- 同步上游 v0.6.0：Mistral Realtime 后端、WS 收发预算与消息重组、
+  Realtime 终态判定与保序停滞放行、录音设备系统级路由
+- 保留本仓库的按住说话（PTT）、状态栏音量电平条与单元测试
+- AUR 构建移出仓库，Arch 包由 AUR 外部单独维护
+
 * Tue Sep 29 2026 Wenyin Root <ruojiner@hotmail.com> - 0.4.2-1
 - 修复按住说话（PTT）热键：松开事件按 keysym 匹配（此前按 key code，
   修饰键松开时的 code 不保证保留，导致录音停不下来）

@@ -10,6 +10,8 @@
 #include <spa/param/audio/format-utils.h>
 #include <fcitx-utils/log.h>
 
+#include "capture/audio_buffer_segments.h"
+
 namespace fcitx {
 namespace {
 
@@ -105,6 +107,11 @@ bool PipeWireCapture::Start() {
 
     if (!LoadLib()) return false;
 
+    frameAssembler_.Reset();
+    producerEpoch_ = 0;
+    ringBufferDroppedSamples_ = 0;
+    drainDiscardedSamples_ = 0;
+
     pw_.pw_init(nullptr, nullptr);
 
     loop_ = pw_.pw_thread_loop_new("voice-input-capture", nullptr);
@@ -182,7 +189,9 @@ bool PipeWireCapture::Start() {
         return false;
     }
 
+    running_ = true;
     if (pw_.pw_thread_loop_start(loop_) < 0) {
+        running_ = false;
         FCITX_ERROR() << "[voice-input:pw] Failed to start pw_thread_loop";
         Cleanup(false);
         UnloadLib();
@@ -193,22 +202,35 @@ bool PipeWireCapture::Start() {
     drainRunning_ = true;
     drainThread_ = std::make_unique<std::thread>(&PipeWireCapture::DrainLoop, this);
 
-    running_ = true;
     FCITX_INFO() << "[voice-input:pw] Capture started (with drain thread)";
-    return true;
+    return running_.load();
 }
 
 void PipeWireCapture::Stop() {
-    if (!running_) return;
+    if (!loop_ && !drainThread_) return;
+    running_ = false;
 
-    // Stop drain thread first
+    // 先停止 PipeWire 回调，再关闭 drain，避免 drain 已退出后继续写入 ring buffer。
+    if (loop_) {
+        pw_.pw_thread_loop_stop(loop_);
+    }
+
     drainRunning_ = false;
     if (drainThread_ && drainThread_->joinable()) {
         drainThread_->join();
         drainThread_.reset();
     }
 
-    Cleanup(true);
+    drainDiscardedSamples_.fetch_add(DiscardPendingSamples(), std::memory_order_relaxed);
+
+    const auto ringDropped = ringBufferDroppedSamples_.exchange(0);
+    const auto drainDiscarded = drainDiscardedSamples_.exchange(0);
+    if (ringDropped > 0 || drainDiscarded > 0) {
+        FCITX_WARN() << "[voice-input:pw] Audio samples dropped: ring="
+                     << ringDropped << " drain=" << drainDiscarded;
+    }
+
+    Cleanup(false);
     UnloadLib();
     running_ = false;
     FCITX_INFO() << "[voice-input:pw] Capture stopped";
@@ -238,22 +260,34 @@ void PipeWireCapture::Cleanup(bool stopLoop) {
 
 void PipeWireCapture::OnProcess(void* userdata) {
     auto* self = static_cast<PipeWireCapture*>(userdata);
-    self->OnProcessImpl();
+    const auto epoch = self->DeliveryEpoch();
+    self->OnProcessImpl(epoch);
+    // Acknowledge all completed callbacks, including empty/no-buffer returns.
+    // Every dequeued buffer has been queued before this publication.
+    self->producerEpoch_.store(epoch, std::memory_order_release);
 }
 
 void PipeWireCapture::OnStateChanged(void* userdata, pw_stream_state oldState,
                                      pw_stream_state state, const char* error) {
     auto* self = static_cast<PipeWireCapture*>(userdata);
+    if (state == PW_STREAM_STATE_ERROR ||
+        (state == PW_STREAM_STATE_UNCONNECTED && oldState != PW_STREAM_STATE_UNCONNECTED)) {
+        self->running_ = false;
+    }
     FCITX_DEBUG() << "[voice-input:pw] Stream state: "
                  << self->pw_.pw_stream_state_as_string(oldState) << " -> "
                  << self->pw_.pw_stream_state_as_string(state)
                  << (error ? " error=" : "") << (error ? error : "");
 }
 
-void PipeWireCapture::OnProcessImpl() {
+void PipeWireCapture::OnProcessImpl(uint64_t epoch) {
     pw_buffer* buf = pw_.pw_stream_dequeue_buffer(stream_);
     if (!buf) {
-        FCITX_DEBUG() << "[voice-input:pw] dequeue_buffer returned null";
+        return;
+    }
+
+    if (!DeliveryEnabled(epoch)) {
+        pw_.pw_stream_queue_buffer(stream_, buf);
         return;
     }
 
@@ -263,56 +297,98 @@ void PipeWireCapture::OnProcessImpl() {
         return;
     }
 
-    void* src = spa_buf->datas[0].data;
-    auto* chunk = spa_buf->datas[0].chunk;
+    const auto& data = spa_buf->datas[0];
+    void* src = data.data;
+    auto* chunk = data.chunk;
     if (!chunk) {
         pw_.pw_stream_queue_buffer(stream_, buf);
         return;
     }
-    uint32_t size = chunk->size;
 
-    if (!src || size == 0) {
+    if (!src || data.maxsize == 0 || chunk->size == 0) {
         pw_.pw_stream_queue_buffer(stream_, buf);
         return;
     }
 
-    size_t frames = size / sizeof(float);
-    const float* pcm = static_cast<const float*>(src);
-    ringBuffer_->Write(pcm, frames);
-
-    if (rawCallback_) {
-        rawCallback_(pcm, frames);
-    }
+    ForEachCircularFloatSegment(static_cast<const float*>(src), data.maxsize,
+                                chunk->offset, chunk->size, chunk->stride,
+                                [this](const float* pcm, size_t frames) {
+                                    PushSamples(pcm, frames);
+                                });
 
     pw_.pw_stream_queue_buffer(stream_, buf);
+}
+
+void PipeWireCapture::PushSamples(const float* pcm, size_t frames) {
+    if (frames == 0) return;
+
+    const size_t written = ringBuffer_->Write(pcm, frames);
+    if (written < frames) {
+        ringBufferDroppedSamples_.fetch_add(frames - written,
+                                            std::memory_order_relaxed);
+    }
+}
+
+size_t PipeWireCapture::DiscardPendingSamples() {
+    size_t discarded = frameAssembler_.PendingSamples();
+    frameAssembler_.Reset();
+    // Snapshot the size: a running producer must not make cleanup unbounded.
+    size_t remaining = ringBuffer_->Size();
+    float buffer[kWindowSize];
+    while (remaining > 0) {
+        const auto read = ringBuffer_->Read(buffer, std::min<size_t>(remaining, kWindowSize));
+        if (read == 0) break;
+        discarded += read;
+        remaining -= read;
+    }
+    return discarded;
 }
 
 void PipeWireCapture::DrainLoop() {
     constexpr size_t kDrainChunk = 512;
     float floatBuf[kDrainChunk];
+    uint64_t consumedEpoch = 0;
 
     while (drainRunning_) {
+        const auto epoch = DeliveryEpoch();
+        if (epoch != consumedEpoch) {
+            // A previous RT callback may still be writing. Wait for its
+            // successor before the bounded drain, otherwise old audio could
+            // arrive after cleanup and escape into the resumed generation.
+            if (producerEpoch_.load(std::memory_order_acquire) != epoch) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                continue;
+            }
+            DiscardPendingSamples();
+            consumedEpoch = epoch;
+        }
+        if (!DeliveryEnabled(epoch)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            continue;
+        }
         size_t read = ringBuffer_->Read(floatBuf, kDrainChunk);
-        if (read < kDrainChunk) {
+        if (read == 0) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
             continue;
         }
 
-        assert(frameQueue_);
+        frameAssembler_.Append(floatBuf, read,
+            [this, epoch](const std::array<float, kWindowSize>& samples) {
+                AudioFrame frame;
+                frame.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                                         std::chrono::steady_clock::now().time_since_epoch())
+                                         .count();
 
-        AudioFrame frame;
-        frame.timestamp_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
-                                 std::chrono::steady_clock::now().time_since_epoch())
-                                 .count();
+                static constexpr float kFloatToInt16 = 32767.0f;
+                for (size_t i = 0; i < samples.size(); ++i) {
+                    float s = std::clamp(samples[i], -1.0f, 1.0f);
+                    frame.pcm[i] = static_cast<int16_t>(s * kFloatToInt16);
+                }
 
-        static constexpr float kFloatToInt16 = 32767.0f;
-        for (size_t i = 0; i < kDrainChunk; ++i) {
-            float s = std::clamp(floatBuf[i], -1.0f, 1.0f);
-            frame.pcm[i] = static_cast<int16_t>(s * kFloatToInt16);
-        }
-
-        frameQueue_->Push(frame);
+                DeliverFrame(std::move(frame), epoch);
+            });
     }
+
 }
 
 } // namespace fcitx
