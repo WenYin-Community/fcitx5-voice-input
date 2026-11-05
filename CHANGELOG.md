@@ -1,5 +1,17 @@
 # Changelog
 
+## [0.6.3] - 2026-11-05
+
+### Fixed
+- 修复 addon 在非构建发行版上无法加载（配置页空白）：onnxruntime 改为
+  运行期 dlopen + `Ort::InitApi`，addon 不再有 `libonnxruntime.so.1` 的
+  DT_NEEDED 与 `VERS_x.y.z` 符号版本需求
+- 编译期固定 1.20 API 头文件，运行期兼容任意 `onnxruntime >= 1.20`
+
+### Changed
+- RPM 依赖改为 `onnxruntime >= 1.20`（只设下限，不锁版本）；CI 两个基线
+  均使用 download 的 1.20 头文件
+
 ## [0.6.2] - 2026-11-05
 
 ### Changed

@@ -3,7 +3,7 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.2
+Version:        0.6.3
 Release:        1%{?dist}
 Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
@@ -39,7 +39,7 @@ BuildRequires:  gettext
 Requires:       libpulse.so.0()(64bit)
 Recommends:     libpipewire-0.3.so.0
 
-Requires:       onnxruntime
+Requires:       onnxruntime >= 1.20
 
 %description
 fcitx5-voice-input is a Fcitx5 addon for voice input. It captures audio via
@@ -73,6 +73,12 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.3-1
+- onnxruntime 改为运行期 dlopen：addon 不再有 libonnxruntime 的 DT_NEEDED
+  与 VERS 符号版本需求，配置页在任意发行版都能加载
+- 编译期使用 1.20 API 头文件，运行期兼容 onnxruntime >= 1.20
+- RPM 依赖改为 onnxruntime >= 1.20（只设下限）
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.2-1
 - jsoncpp 改为静态编入（third_party/jsoncpp 1.9.6），消除发行版
   libjsoncpp.so 主版本差异（openSUSE so.27 / Fedora so.26）

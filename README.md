@@ -220,7 +220,7 @@ When switching windows, the plugin delays stop by 200ms. Quick switch-back cance
 - `jsoncpp` — bundled (vendored in `third_party/jsoncpp`, linked statically)
 - `libcurl` — HTTP/WebSocket client (>= 7.86.0, required for ASR)
 - `zlib` — Gzip compression (required for Volcengine backend)
-- `onnxruntime` — Silero VAD ONNX Runtime
+- `onnxruntime` — Silero VAD runtime, loaded at run time (>= 1.20; only headers are needed to build)
 
 > **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib`
 >

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fcitx5-voice-input VERSION 0.6.2 LANGUAGES CXX)
+project(fcitx5-voice-input VERSION 0.6.3 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -70,11 +70,30 @@ endif()
 # Gzip compression (for Volcengine WebSocket ASR)
 find_package(ZLIB REQUIRED)
 
-# Silero VAD via ONNX Runtime (the only VAD backend)
+# Silero VAD via ONNX Runtime (the only VAD backend).
+# onnxruntime 在运行期 dlopen，不链接；编译只需要头文件。优先使用
+# ONNXRUNTIME_ROOT 指定的一版头文件（CI 固定 1.20，兼容任意 >=1.20 的系统库），
+# 否则回退到发行版系统头文件。
 set(ENABLE_SILERO_VAD ON)
-pkg_check_modules(ONNXRUNTIME QUIET onnxruntime)
+if(ONNXRUNTIME_ROOT)
+    find_path(ONNXRUNTIME_INCLUDE_DIR
+        NAMES onnxruntime_cxx_api.h
+        PATHS
+            "${ONNXRUNTIME_ROOT}/include"
+            "${ONNXRUNTIME_ROOT}/include/onnxruntime"
+        NO_DEFAULT_PATH
+    )
+    if(ONNXRUNTIME_INCLUDE_DIR)
+        set(ONNXRUNTIME_FOUND TRUE)
+        set(ONNXRUNTIME_INCLUDE_DIRS "${ONNXRUNTIME_INCLUDE_DIR}")
+    endif()
+endif()
+
 if(NOT ONNXRUNTIME_FOUND)
-    pkg_check_modules(ONNXRUNTIME QUIET libonnxruntime)
+    pkg_check_modules(ONNXRUNTIME QUIET onnxruntime)
+    if(NOT ONNXRUNTIME_FOUND)
+        pkg_check_modules(ONNXRUNTIME QUIET libonnxruntime)
+    endif()
 endif()
 
 if(NOT ONNXRUNTIME_FOUND)
@@ -86,23 +105,14 @@ if(NOT ONNXRUNTIME_FOUND)
             /usr/include/onnxruntime
             /usr/local/include/onnxruntime
     )
-    find_library(ONNXRUNTIME_LIBRARY
-        NAMES onnxruntime
-        HINTS
-            "${ONNXRUNTIME_ROOT}/lib"
-            "${ONNXRUNTIME_ROOT}/lib64"
-            /usr/lib
-            /usr/local/lib
-    )
-    if(ONNXRUNTIME_INCLUDE_DIR AND ONNXRUNTIME_LIBRARY)
+    if(ONNXRUNTIME_INCLUDE_DIR)
         set(ONNXRUNTIME_FOUND TRUE)
         set(ONNXRUNTIME_INCLUDE_DIRS "${ONNXRUNTIME_INCLUDE_DIR}")
-        set(ONNXRUNTIME_LIBRARIES "${ONNXRUNTIME_LIBRARY}")
     endif()
 endif()
 
 if(NOT ONNXRUNTIME_FOUND)
-    message(FATAL_ERROR "Silero VAD requires ONNX Runtime; install onnxruntime (Arch: onnxruntime, Debian: libonnxruntime-dev)")
+    message(FATAL_ERROR "Silero VAD requires ONNX Runtime headers; install onnxruntime (Arch: onnxruntime, Debian: libonnxruntime-dev)")
 endif()
 
 set(SILERO_VAD_MODEL_SOURCE "${CMAKE_SOURCE_DIR}/third_party/silero-vad/src/silero_vad/data/silero_vad.onnx")
@@ -190,7 +200,6 @@ target_include_directories(voice-input-addon PRIVATE ${PULSE_INCLUDE_DIRS})
 target_link_libraries(voice-input-addon PRIVATE
     ${FCITX5_LIBRARIES}
     jsoncpp_vendored
-    ${ONNXRUNTIME_LIBRARIES}
     ${CMAKE_DL_LIBS}
     CURL::libcurl
     ZLIB::ZLIB
@@ -235,9 +244,7 @@ target_compile_definitions(voice-input-addon PRIVATE
 if(ONNXRUNTIME_CFLAGS_OTHER)
     target_compile_options(voice-input-addon PRIVATE ${ONNXRUNTIME_CFLAGS_OTHER})
 endif()
-if(ONNXRUNTIME_LIBRARY_DIRS)
-    target_link_directories(voice-input-addon PRIVATE ${ONNXRUNTIME_LIBRARY_DIRS})
-endif()
+# onnxruntime 运行期 dlopen，无需链接或 link directories
 
 # ─── Addon Config ──────────────────────────────────────────────────────────────
 # Generate addon .conf from .conf.in template (substitutes @PROJECT_VERSION@)
@@ -314,11 +321,11 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
 # 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖按包名声明，不锁版本。
 # dlopen 加载的录音库不会形成 ELF 依赖，需要显式声明运行时包名。
-set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.2-1.x86_64.rpm
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.3-1.x86_64.rpm
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Unspecified")
 set(CPACK_RPM_PACKAGE_RELEASE "1")
-set(CPACK_RPM_PACKAGE_REQUIRES "onnxruntime" CACHE STRING "RPM runtime dependencies (generic, may be extended by CI)")
+set(CPACK_RPM_PACKAGE_REQUIRES "onnxruntime >= 1.20" CACHE STRING "RPM runtime dependencies (generic, may be extended by CI)")
 # onnxruntime 用 version script 导出 VERS_x.y.z 符号版本节点，rpmbuild 会据此
 # 生成 libonnxruntime.so.1(VERS_x.y.z) 的精确依赖；发行版升级后节点名变化，
 # 旧包便无法安装。过滤这条自动依赖，改由包名 onnxruntime 声明（不锁版本）。

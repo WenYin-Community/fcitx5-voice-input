@@ -214,7 +214,7 @@ makepkg -si
 - `jsoncpp` — 已内置（`third_party/jsoncpp`，静态链入）
 - `libcurl` — HTTP/WebSocket 客户端（>= 7.86.0，ASR 必需）
 - `zlib` — Gzip 压缩（火山引擎后端必需）
-- `onnxruntime` — Silero VAD ONNX Runtime
+- `onnxruntime` — Silero VAD 运行时，运行期加载（>= 1.20；构建只需头文件）
 
 > **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib`
 >

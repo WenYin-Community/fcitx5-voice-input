@@ -14,9 +14,9 @@ inputs:
     required: false
     default: download
   onnx_version:
-    description: onnxruntime version for the download strategy
+    description: onnxruntime headers version (compile-time API floor; runtime allows >= this)
     required: false
-    default: "1.28.0"
+    default: "1.20.0"
   cpack_generator:
     description: CPack generator (DEB or RPM)
     required: false
@@ -62,8 +62,8 @@ runs:
       if: inputs.onnx_strategy == 'download' && steps.onnx-cache.outputs.cache-hit != 'true'
       shell: bash
       run: |
-        # 固定版本：Ubuntu 24.04/Debian 12 官方仓库无 onnxruntime 包，从 upstream
-        # release 下载。升级时同步修改 inputs.onnx_version（需与 ABI 兼容的运行时）。
+        # 固定较低的编译期 API 版本（1.20）：addon 运行期 dlopen onnxruntime，
+        # 任意 >= 1.20 的系统库均可使用（C API 向后兼容）。
         ONNX_VER="${{ inputs.onnx_version }}"
         ONNX_URL="https://github.com/microsoft/onnxruntime/releases/download/v${ONNX_VER}/onnxruntime-linux-x64-${ONNX_VER}.tgz"
         curl -fsSL "$ONNX_URL" -o "${RUNNER_TEMP}/onnxruntime.tgz"

@@ -19,9 +19,6 @@ $RUN zypper --non-interactive install -y \
     gettext-runtime rpm-build \
     ${CAPTURE_PKGS:-pipewire-devel libpulse-devel}
 
-if [ "${ONNX_STRATEGY:-download}" = "system" ]; then
-    $RUN zypper --non-interactive install -y onnxruntime-devel
-fi
-
-# 通用 RPM：onnxruntime 用包名声明，不锁 soname 的 VERDEF 版本节点
-echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse.so.0()(64bit), onnxruntime" >> "${GITHUB_ENV}"
+# onnxruntime 只用于编译期头文件（download 策略），运行期由系统提供；
+# 依赖声明只设下限（>= 1.20），不锁具体版本。
+echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse.so.0()(64bit), onnxruntime >= 1.20" >> "${GITHUB_ENV}"

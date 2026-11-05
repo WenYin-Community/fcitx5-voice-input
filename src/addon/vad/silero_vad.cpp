@@ -8,10 +8,60 @@
 #include <fcitx-utils/log.h>
 
 #ifdef ENABLE_SILERO_VAD
+// onnxruntime 运行期 dlopen：addon 不链接 libonnxruntime（无 DT_NEEDED、无
+// 符号版本需求），因此可被任意发行版加载。编译期使用固定较低的 API 版本
+// 头文件（1.20），运行时任意 >= 该版本的系统库均可使用（C API 向后兼容）。
+#define ORT_API_MANUAL_INIT
 #include <onnxruntime_cxx_api.h>
+#undef ORT_API_MANUAL_INIT
+#include <dlfcn.h>
+#include <mutex>
 #endif
 
 namespace fcitx {
+
+#ifdef ENABLE_SILERO_VAD
+namespace {
+
+// 库句柄在进程生命周期内保留：Ort 对象析构时仍需访问其符号。
+bool EnsureOrtApi() {
+    static std::once_flag once;
+    static bool available = false;
+    std::call_once(once, [] {
+        for (const char* name : {"libonnxruntime.so.1", "libonnxruntime.so"}) {
+            void* lib = dlopen(name, RTLD_NOW | RTLD_LOCAL);
+            if (!lib) continue;
+            auto getApiBase = reinterpret_cast<const OrtApiBase* (*)()>(
+                dlsym(lib, "OrtGetApiBase"));
+            if (!getApiBase) {
+                dlclose(lib);
+                continue;
+            }
+            const OrtApiBase* base = getApiBase();
+            const OrtApi* api = base->GetApi(ORT_API_VERSION);
+            if (!api) {
+                FCITX_WARN() << "[voice-input:vad] onnxruntime "
+                             << base->GetVersionString()
+                             << " is older than the required API version "
+                             << ORT_API_VERSION;
+                dlclose(lib);
+                continue;
+            }
+            Ort::InitApi(api);
+            available = true;
+            FCITX_INFO() << "[voice-input:vad] onnxruntime loaded: "
+                         << base->GetVersionString()
+                         << " (API " << ORT_API_VERSION << ")";
+            return;
+        }
+        FCITX_WARN() << "[voice-input:vad] libonnxruntime not found "
+                     << "(requires onnxruntime >= 1.20); VAD disabled";
+    });
+    return available;
+}
+
+} // namespace
+#endif
 
 SileroVad::SileroVad(const std::string& modelPath) {
     Init(modelPath);
@@ -30,6 +80,10 @@ bool SileroVad::Init(const std::string& modelPath) {
 #ifdef ENABLE_SILERO_VAD
     if (!std::filesystem::exists(modelPath)) {
         FCITX_WARN() << "[voice-input:vad] Silero model not found: " << modelPath;
+        return false;
+    }
+
+    if (!EnsureOrtApi()) {
         return false;
     }
 

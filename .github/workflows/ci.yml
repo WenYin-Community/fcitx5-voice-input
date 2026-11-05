@@ -45,7 +45,7 @@ jobs:
           - name: opensuse-tumbleweed
             package: RPM
             container: opensuse/tumbleweed
-            onnx: system
+            onnx: download
             cpack: RPM
             verify: "false"
             git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git

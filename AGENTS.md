@@ -20,7 +20,7 @@ cmake --build build -j"$(nproc)"
 
 ## 依赖
 
-必需：`fcitx5`（pkg-config 名 fcitx5 或 Fcitx5Core）、`libcurl`（>= 7.86.0）、`zlib`、`onnxruntime`（Silero VAD）。
+必需：`fcitx5`（pkg-config 名 fcitx5 或 Fcitx5Core）、`libcurl`（>= 7.86.0）、`zlib`、`onnxruntime`（Silero VAD，运行期 dlopen，要求 >= 1.20；编译只需头文件）。
 `jsoncpp` 已 vendored 到 `third_party/jsoncpp` 并静态编入，无需系统包。
 可选（至少其一）：`pipewire-0.3`（libpipewire-0.3）、`libpulse-simple`。缺少任一录音后端时仅失去对应 capture 后端，addon 仍可构建；两个都缺则 CMake 报错。**运行时**两个库均为 dlopen 延迟加载（无链接期依赖），库升级/soname 变更不影响已安装 addon。
 
@@ -74,6 +74,7 @@ po/
 - **禁止安装**: 除非用户明确要求 `cmake --install`，否则只构建不安装。勿动 `/usr`、`~/.local` 等路径。
 - **PipeWire 回调**: `on_process` 内 ≤100μs，只写 ring buffer，禁止阻塞/VAD/分配
 - **音频捕获后端**: 可选编译（CMake 宏 `HAVE_PULSEAUDIO`/`HAVE_PIPEWIRE`），优先 PulseAudio（兼容 PulseAudio 和 pipewire-pulse），失败后 fallback 到 PipeWire 直连；仅编译进来的后端可用
+- **onnxruntime 运行期加载**: addon 不链接 libonnxruntime（无 DT_NEEDED / 无 VERS 符号版本需求），`SileroVad::Init` 时 dlopen 并 `Ort::InitApi(api)`；CI 用 1.20 头文件编译（API 20），运行期任意 >= 1.20 的系统库可用
 - **录音库运行期加载（dlopen + dlsym 函数指针表）**: libpulse-simple/libpipewire **不链接**（无 DT_NEEDED、无未定义符号），各 capture 的 `LoadLib()` 在 Start 时 dlopen（RTLD_NOW|RTLD_GLOBAL，候选 soname 列表）并逐个 dlsym 填充函数指针表，所有 `pa_*`/`pw_*` 调用经函数指针间接调用。库缺失/soname 变更/符号不完整时后端优雅降级，addon 本体不受影响。兼容 Arch 构建的 `-z,now`（DF_1_NOW 强制立即绑定也无不解析符号，见 PR #20）
 - **PipeWire**: on_process→ringbuffer(float32)→DrainLoop thread→int16 AudioFrame→FrameQueue
 - **Ring buffer**: `Clear()` 被故意省略（与 PipeWire 回调 data race），清空用 `Read()` drain 模式
@@ -102,12 +103,12 @@ GitHub Actions（详见 `.github/workflows/` 与 `.github/actions/build/distro/*
   另有 build-no-pipewire 回归防护 job（Debian 12）。
 - `release.yml`：tag `v*` 触发。复用同一通用包矩阵，`softprops/action-gh-release`
   v3 生成 draft release（含 DEB/RPM 各一个产物）。
-- 依赖不锁版本：RPM 过滤 onnxruntime 的 `VERS_x.y.z` 符号节点依赖、按包名
-  `onnxruntime` 声明；DEB 关闭 dpkg-shlibdeps，使用跨 Debian/Ubuntu 的通用
-  包名（`libcurl4 | libcurl4t64`）。Debian/Ubuntu 官方仓库无 onnxruntime，
-  用户需自行安装运行时。
-- onnxruntime 双策略：`system`（发行版系统包，openSUSE 走此路径）或
-  `download`（upstream release 1.28.0，Debian 12 走此路径，缓存加速）。
+- 依赖只设下限、不锁版本：RPM 用 soname `libpulse.so.0()(64bit)` + 包名
+  `onnxruntime >= 1.20`；DEB 关闭 dpkg-shlibdeps，使用跨 Debian/Ubuntu 的
+  通用包名（`libcurl4 | libcurl4t64`、`libpulse0 | libpulse0t64`）。
+  Debian/Ubuntu 官方仓库无 onnxruntime，用户需自行安装运行时（>= 1.20）。
+- onnxruntime 构建策略：两个基线都走 `download`（upstream release 1.20.0 的
+  头文件，缓存加速），运行期由系统库提供（>= 1.20）。
 
 单元测试在 `tests/`（`test_main.cpp` 的本地用例 + 上游按模块拆分的测试文件），由 build action 的
 `ctest --test-dir build` 执行。
