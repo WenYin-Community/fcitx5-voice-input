@@ -1,5 +1,12 @@
 # Changelog
 
+## [0.6.5] - 2026-11-05
+
+### Fixed
+- 修复 PTT 按住说话无任何反应（不上字、无 preedit）：按下恢复采集后未开启
+  投递门禁（`SetDeliveryEnabled`），音频帧全部被挡在 FrameQueue 之外，
+  VAD worker 收不到帧。合并上游 capture delivery epoch 机制时遗漏
+
 ## [0.6.4] - 2026-11-05
 
 ### Fixed

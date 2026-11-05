@@ -146,6 +146,9 @@ bool Pipeline::Start() {
         // 早期版本在此直接 return，导致松开一次热键后再按没有任何反应。
         if (capturePaused_) {
             if (!StartCapture()) return false;
+            // StartCapture 以 delivery=off 建流（避免预启动期间投递），
+            // 恢复路径必须显式开闸，否则帧全部被挡在队列之外。
+            capture_->SetDeliveryEnabled(true);
             capturePaused_ = false;
             // 丢弃预启动/预停阶段遗留的收尾请求，避免新一段被提前截断
             vadWorker_->ClearFlushRequest();

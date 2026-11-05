@@ -3,7 +3,7 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.4
+Version:        0.6.5
 Release:        1%{?dist}
 Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
 License:        LGPL-3.0-or-later
@@ -73,6 +73,9 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.5-1
+- 修复 PTT 按住说话无反应：恢复采集后未开启 delivery 门禁
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.4-1
 - 修复 PTT 模式切换输入法时 fcitx5 崩溃（VADWorker::Start 空指针）
 

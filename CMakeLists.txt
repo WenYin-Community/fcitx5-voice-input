@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fcitx5-voice-input VERSION 0.6.4 LANGUAGES CXX)
+project(fcitx5-voice-input VERSION 0.6.5 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -321,7 +321,7 @@ set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
 
 # 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖按包名声明，不锁版本。
 # dlopen 加载的录音库不会形成 ELF 依赖，需要显式声明运行时包名。
-set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.4-1.x86_64.rpm
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.5-1.x86_64.rpm
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Unspecified")
 set(CPACK_RPM_PACKAGE_RELEASE "1")
