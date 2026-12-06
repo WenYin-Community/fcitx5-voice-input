@@ -11,10 +11,49 @@
 #include "capture/pulse_audio_capture.h"
 #endif
 #include "llm/llm_client.h"
+#include "utils/pcm_convert.h"
+#include "utils/timing.h"
 
 using namespace std::chrono_literals;
 
 namespace fcitx {
+
+namespace {
+
+// Init 与 SetConfig 共用的 VAD 参数映射；两者必须保持一致。
+VADWorker::Config MakeVadConfig(const VoiceInputConfig& config) {
+    VADWorker::Config vadConfig;
+    vadConfig.speechThreshold =
+        static_cast<float>(config.vadThreshold.value()) / 100.0f;
+    vadConfig.silenceThreshold = vadConfig.speechThreshold * 0.7f;
+    vadConfig.endSilenceMs = config.silenceThresholdMs.value();
+    vadConfig.startFrames = config.startFrames.value();
+    vadConfig.preRollMs = config.preRollMs.value();
+    vadConfig.minSpeechMs = config.minSpeechMs.value();
+    vadConfig.maxSpeechMs = config.maxSpeechMs.value();
+    return vadConfig;
+}
+
+bool StartCaptureWithTiming(AudioCapture& capture) {
+    FCITX_DEBUG() << "[voice-input:timing] stage=capture.start backend=" << capture.Name()
+                  << " event=begin";
+    const auto start = Clock::now();
+    const bool success = capture.Start();
+    FCITX_DEBUG() << "[voice-input:timing] stage=capture.start backend=" << capture.Name()
+                  << " event=end elapsed_ms=" << Milliseconds(start) << " success=" << success;
+    return success;
+}
+
+void StopCaptureWithTiming(AudioCapture& capture) {
+    FCITX_DEBUG() << "[voice-input:timing] stage=capture.stop backend=" << capture.Name()
+                  << " event=begin";
+    const auto start = Clock::now();
+    capture.Stop();
+    FCITX_DEBUG() << "[voice-input:timing] stage=capture.stop backend=" << capture.Name()
+                  << " event=end elapsed_ms=" << Milliseconds(start);
+}
+
+} // namespace
 
 Pipeline::Pipeline()
     : vadWorker_(std::make_unique<VADWorker>())
@@ -26,62 +65,31 @@ Pipeline::~Pipeline() {
 }
 
 void Pipeline::Init(const VoiceInputConfig& config) {
-    config_ = config;
-
-    VADWorker::Config vadConfig;
-    vadConfig.speechThreshold =
-        static_cast<float>(config_.vadThreshold.value()) / 100.0f;
-    vadConfig.silenceThreshold =
-        vadConfig.speechThreshold * 0.7f;
-    vadConfig.endSilenceMs = config_.silenceThresholdMs.value();
-    vadConfig.startFrames = config_.startFrames.value();
-    vadConfig.preRollMs = config_.preRollMs.value();
-    vadConfig.minSpeechMs = config_.minSpeechMs.value();
-    vadConfig.maxSpeechMs = config_.maxSpeechMs.value();
-
     FCITX_INFO() << "[voice-input] Init:"
-                 << " vadThreshold=" << config_.vadThreshold.value()
-                 << "% silenceThresholdMs=" << config_.silenceThresholdMs.value()
-                 << " startFrames=" << config_.startFrames.value()
-                 << " preRollMs=" << config_.preRollMs.value()
-                 << " minSpeechMs=" << config_.minSpeechMs.value()
-                 << " maxSpeechMs=" << config_.maxSpeechMs.value();
+                 << " vadThreshold=" << config.vadThreshold.value()
+                 << "% silenceThresholdMs=" << config.silenceThresholdMs.value()
+                 << " startFrames=" << config.startFrames.value()
+                 << " preRollMs=" << config.preRollMs.value()
+                 << " minSpeechMs=" << config.minSpeechMs.value()
+                 << " maxSpeechMs=" << config.maxSpeechMs.value();
 
-    vadWorker_->SetConfig(vadConfig);
+    vadWorker_->SetConfig(MakeVadConfig(config));
     vadWorker_->SetFrameQueue(&frameQueue_);
     vadWorker_->SetSpeechEventQueue(&speechEventQueue_);
-    ApplyVadMode();
-}
-
-// PTT 模式跳过 VAD 模型，由 VADWorker 直推音频；VAD 模式则启用 Silero 分段。
-// 两个入口（Init / SetConfig）都要调用——此前只在 VADWorker 里保留了这个开关
-// 却无人设置，于是 PTT 模式实际仍在跑 Silero 分段。
-void Pipeline::ApplyVadMode() {
-    bool ptt = (config_.voiceInputMode.value() == "ptt");
-    vadWorker_->SetDirectPush(ptt);
-    FCITX_INFO() << "[voice-input] VAD mode: "
-                 << (ptt ? "direct push (PTT)" : "Silero segmentation");
+    vadWorker_->SetDirectPush(config.voiceInputMode.value() == "ptt");
 }
 
 void Pipeline::SetConfig(const VoiceInputConfig& config) {
-    config_ = config;
-
-    VADWorker::Config vadConfig;
-    vadConfig.speechThreshold =
-        static_cast<float>(config_.vadThreshold.value()) / 100.0f;
-    vadConfig.silenceThreshold =
-        vadConfig.speechThreshold * 0.7f;
-    vadConfig.endSilenceMs = config_.silenceThresholdMs.value();
-    vadConfig.startFrames = config_.startFrames.value();
-    vadConfig.preRollMs = config_.preRollMs.value();
-    vadConfig.minSpeechMs = config_.minSpeechMs.value();
-    vadConfig.maxSpeechMs = config_.maxSpeechMs.value();
-    vadWorker_->SetConfig(vadConfig);
-    ApplyVadMode();
+    vadWorker_->SetConfig(MakeVadConfig(config));
+    vadWorker_->SetDirectPush(config.voiceInputMode.value() == "ptt");
 }
 
 void Pipeline::SetLLMClient(std::unique_ptr<LLMClient> client) {
     results_->SetLLMClient(std::shared_ptr<LLMClient>(std::move(client)));
+}
+
+void Pipeline::SetLLMStream(bool stream) {
+    results_->SetLLMStream(stream);
 }
 
 void Pipeline::SetAsrEngine(std::unique_ptr<AsrEngine> engine) {
@@ -120,40 +128,24 @@ void Pipeline::SetLevelCallback(VADWorker::LevelCallback cb) {
     vadWorker_->SetLevelCallback(std::move(cb));
 }
 
-void Pipeline::StopCapture() {
-    // PTT 松开：必须先停采集（Stop 会 join 采集线程，此后不再有新帧入队），
-    // 再请求收尾。反过来做会让 worker 在采集线程仍在产帧时看到「队列暂空」
-    // 而提前收尾，丢掉尾部音频。
-    if (capture_) {
-        capture_->SetDeliveryEnabled(false);
-        capture_->Stop();
-        capturePaused_ = running_.load();
-        FCITX_INFO() << "[voice-input] Capture stopped (PTT release)";
-    } else if (running_) {
-        // 预启动状态（Prepare）尚未开采集，同样进入暂停态
-        capturePaused_ = true;
-    }
-    // 队列里可能还有未消费的帧，worker 会排空后再推 End
-    if (vadWorker_) {
-        vadWorker_->RequestFlush();
-    }
-}
-
 bool Pipeline::Start() {
+    const auto start = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.start event=begin";
     if (running_) {
         results_->Start(utteranceCounter_.load() + 1, generation_.load());
         // 流水线仍在跑，只是采集被 PTT 松开暂停：恢复采集即可。
-        // 早期版本在此直接 return，导致松开一次热键后再按没有任何反应。
         if (capturePaused_) {
             if (!StartCapture()) return false;
-            // StartCapture 以 delivery=off 建流（避免预启动期间投递），
-            // 恢复路径必须显式开闸，否则帧全部被挡在队列之外。
+            // StartCapture 以 delivery=off 建流，恢复路径必须显式开闸，
+            // 否则音频帧全部被挡在 FrameQueue 之外。
             capture_->SetDeliveryEnabled(true);
             capturePaused_ = false;
             // 丢弃预启动/预停阶段遗留的收尾请求，避免新一段被提前截断
             vadWorker_->ClearFlushRequest();
             FCITX_INFO() << "[voice-input] Capture resumed (PTT)";
         }
+        FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.start event=end already_running=1 total_ms="
+                      << Milliseconds(start);
         return true;
     }
     return StartWorkers(/*withCapture=*/true);
@@ -165,8 +157,9 @@ bool Pipeline::Prepare() {
 }
 
 // 拉起 VAD/ASR 线程与引擎；withCapture=false 用于 PTT 预启动——线程先就绪，
-// 采集等按下热键时再开，避免首次按下要现场等待线程创建与设备打开。
+// 采集等按下热键时再开。
 bool Pipeline::StartWorkers(bool withCapture) {
+    const auto start = Clock::now();
     if (!asrEngine_) {
         FCITX_ERROR() << "[voice-input] No ASR engine configured";
         return false;
@@ -175,24 +168,36 @@ bool Pipeline::StartWorkers(bool withCapture) {
     if (withCapture) {
         // A retained stream may have died while the input context was unfocused.
         if (capture_ && !capture_->IsRunning()) {
-            capture_->Stop();
+            StopCaptureWithTiming(*capture_);
             capture_.reset();
         }
-        if (!capture_ && !StartCapture()) return false;
+        if (!capture_ && !StartCapture()) {
+            FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.start event=end success=0 reason=capture total_ms="
+                          << Milliseconds(start);
+            return false;
+        }
         frameQueue_.Clear();
         speechEventQueue_.Clear();
+        // 复用上一次 Pause() 停止的分发队列；Clear 已保证不重放暂停期残留事件。
+        speechEventQueue_.Resume();
     } else {
         capturePaused_ = true;
     }
+    const auto captureDone = Clock::now();
 
     results_->Start(utteranceCounter_.load() + 1, generation_.load());
 
+    FCITX_DEBUG() << "[voice-input:timing] stage=vad.start event=begin";
+    const auto vadStart = Clock::now();
     vadWorker_->Start();
+    const auto vadDone = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=vad.start event=end elapsed_ms="
+                  << Milliseconds(vadStart, vadDone) << " success=" << vadWorker_->IsRunning();
     if (!vadWorker_->IsRunning()) {
         // VAD 初始化失败（如模型缺失）：回滚 capture，避免无消费者推帧
         FCITX_ERROR() << "[voice-input] VAD failed to start, aborting";
         if (capture_) {
-            capture_->Stop();
+            StopCaptureWithTiming(*capture_);
             capture_.reset();
         }
         capturePaused_ = false;
@@ -207,7 +212,27 @@ bool Pipeline::StartWorkers(bool withCapture) {
 
     FCITX_INFO() << "[voice-input] Pipeline started"
                  << (withCapture ? "" : " (capture pending PTT)");
+    FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.start event=end capture_prepare_ms="
+                  << Milliseconds(start, captureDone) << " vad_ms=" << Milliseconds(vadStart, vadDone)
+                  << " total_ms=" << Milliseconds(start) << " success=1";
     return true;
+}
+
+void Pipeline::StopCapture() {
+    // PTT 松开：必须先停采集（Stop 会 join 采集线程，此后不再有新帧入队），
+    // 再请求收尾。反过来做会让 worker 在采集线程仍在产帧时看到「队列暂空」
+    // 而提前收尾，丢掉尾部音频。
+    if (capture_) {
+        capture_->SetDeliveryEnabled(false);
+        StopCaptureWithTiming(*capture_);
+        capturePaused_ = running_.load();
+        FCITX_INFO() << "[voice-input] Capture stopped (PTT release)";
+    } else if (running_) {
+        capturePaused_ = true;
+    }
+    if (vadWorker_) {
+        vadWorker_->RequestFlush();
+    }
 }
 
 bool Pipeline::IsCapturing() const {
@@ -215,17 +240,33 @@ bool Pipeline::IsCapturing() const {
 }
 
 void Pipeline::Pause() {
+    const auto start = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.pause event=begin";
     // Close the frame gate first. An in-flight read cannot enqueue after this
     // returns, even across a rapid pause/resume (capture delivery epoch).
     if (capture_) capture_->SetDeliveryEnabled(false);
     const bool wasRunning = running_.exchange(false);
+    // 唤醒可能有界等待中的分发线程：WaitPop 收到 Stop 后立即返回，
+    // 循环据 running_ 退出，无需等满 500ms 超时。
+    speechEventQueue_.Stop();
+    const auto gateDone = Clock::now();
     results_->Pause(utteranceCounter_.load() + 1);
+    const auto resultsDone = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=vad.stop event=begin";
     vadWorker_->Stop();
+    const auto vadDone = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=vad.stop event=end elapsed_ms="
+                  << Milliseconds(resultsDone, vadDone);
 
+    FCITX_DEBUG() << "[voice-input:timing] stage=dispatcher.stop event=begin";
+    const auto dispatcherStart = Clock::now();
     if (asrThread_ && asrThread_->joinable()) {
         asrThread_->join();
         asrThread_.reset();
     }
+    const auto dispatcherDone = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=dispatcher.stop event=end elapsed_ms="
+                  << Milliseconds(dispatcherStart, dispatcherDone);
 
     // Dispatcher ownership ends at join. Do not race FeedAudio/End with the
     // control thread's cancellation or pending audio cleanup.
@@ -249,13 +290,19 @@ void Pipeline::Pause() {
     frameQueue_.Clear();
     speechEventQueue_.Clear();
     if (wasRunning) FCITX_INFO() << "[voice-input] Recognition paused; capture retained";
+    FCITX_DEBUG() << "[voice-input:timing] stage=pipeline.pause event=end gate_ms="
+                  << Milliseconds(start, gateDone) << " results_ms=" << Milliseconds(gateDone, resultsDone)
+                  << " vad_ms=" << Milliseconds(resultsDone, vadDone)
+                  << " dispatcher_ms=" << Milliseconds(dispatcherStart, dispatcherDone)
+                  << " cleanup_ms=" << Milliseconds(dispatcherDone)
+                  << " total_ms=" << Milliseconds(start);
 }
 
 void Pipeline::Stop() {
     Pause();
     capturePaused_ = false;
     if (capture_) {
-        capture_->Stop();
+        StopCaptureWithTiming(*capture_);
         capture_.reset();
     }
 }
@@ -271,7 +318,7 @@ bool Pipeline::StartCapture() {
     capture_->SetFrameQueue(&frameQueue_);
     capture_->SetDeliveryEnabled(false);
 
-    if (capture_->Start()) {
+    if (StartCaptureWithTiming(*capture_)) {
         FCITX_INFO() << "[voice-input] Capture: " << capture_->Name();
         return true;
     }
@@ -285,7 +332,7 @@ bool Pipeline::StartCapture() {
     capture_->SetFrameQueue(&frameQueue_);
     capture_->SetDeliveryEnabled(false);
 
-    if (capture_->Start()) {
+    if (StartCaptureWithTiming(*capture_)) {
         FCITX_INFO() << "[voice-input] Capture: " << capture_->Name();
         return true;
     }
@@ -302,22 +349,26 @@ bool Pipeline::StartCapture() {
 }
 
 void Pipeline::AsrDispatcherLoop() {
-    auto lastStaleCheck = std::chrono::steady_clock::now();
+    // 保序闸门兜底：被阻塞的语音段此后可能不再有任何回调，因此需要定时
+    // 检查停滞并放行，避免单段故障把后续所有结果永久扣住（issue #43）。
+    // WaitPop 最长阻塞 500ms，空闲时同样保持这一检查节奏；Pause() 通过
+    // speechEventQueue_.Stop() 唤醒等待，本循环随即按 running_ 退出。
+    static constexpr auto kStaleCheckInterval = 500ms;
+    auto lastStaleCheck = Clock::now();
+
     while (running_) {
         SpeechEvent ev;
-        if (!speechEventQueue_.TryPop(ev)) {
-            std::this_thread::sleep_for(5ms);
-            // 保序闸门兜底：被阻塞的语音段此后可能不再有任何回调，因此需要定时
-            // 检查停滞并放行，避免单段故障把后续所有结果永久扣住（issue #43）。
-            auto now = std::chrono::steady_clock::now();
-            if (now - lastStaleCheck >= 500ms) {
-                lastStaleCheck = now;
-                results_->ExpireStale();
-            }
-            continue;
-        }
-
+        const bool haveEvent = speechEventQueue_.WaitPop(ev, kStaleCheckInterval);
         if (!running_) break;
+
+        // 每次唤醒（事件或超时）都检查一次停滞放行的时间窗口。
+        const auto now = Clock::now();
+        if (now - lastStaleCheck >= kStaleCheckInterval) {
+            lastStaleCheck = now;
+            results_->ExpireStale();
+        }
+        if (!haveEvent) continue;
+
         switch (ev.type) {
         case SpeechEventType::Begin: {
             // 持锁到 session 映射建立与 worker 启动完成，避免热更新丢失终态。
@@ -372,8 +423,7 @@ void Pipeline::AsrDispatcherLoop() {
 
             pendingAsrAudio_.reserve(pendingAsrAudio_.size() + ev.pcm.size());
             for (int16_t sample : ev.pcm) {
-                pendingAsrAudio_.push_back(
-                    static_cast<float>(sample) * (1.0f / 32768.0f));
+                pendingAsrAudio_.push_back(Int16ToFloat(sample));
             }
 
             // Batch to ~200ms chunks

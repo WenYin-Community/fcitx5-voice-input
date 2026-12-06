@@ -3,9 +3,9 @@
 %global silero_vad_commit dbacf536adadf42210f37ae50fbaf75f6235b3cf
 
 Name:           fcitx5-voice-input
-Version:        0.6.5
+Version:        0.8.0
 Release:        1%{?dist}
-Summary:        Fcitx5 voice input addon with OpenAI-compatible, Volcengine Doubao and Mistral Realtime ASR
+Summary:        Fcitx5 voice input addon with OpenAI-compatible, DeepSeek, Volcengine and Mistral ASR
 License:        LGPL-3.0-or-later
 URL:            https://github.com/WenYin-Community/fcitx5-voice-input
 Source0:        %{url}/archive/refs/tags/v%{version}.tar.gz
@@ -18,8 +18,8 @@ BuildRequires:  pkgconfig(libcurl) >= 7.86.0
 BuildRequires:  pkgconfig(zlib)
 # onnxruntime 未提供 pkgconfig 虚拟名，用实际包名（与 CI distro 脚本一致）
 BuildRequires:  onnxruntime-devel
-BuildRequires:  pkgconfig(libpulse-simple)
 BuildRequires:  pkgconfig(libpulse)
+BuildRequires:  pkgconfig(openssl)
 BuildRequires:  pkgconfig(libpipewire-0.3)
 %if 0%{?suse_version}
 BuildRequires:  gettext-runtime
@@ -56,7 +56,9 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %cmake \
     -DCMAKE_BUILD_TYPE=Release \
     -DCMAKE_INSTALL_PREFIX=%{_prefix} \
-    -DBUILD_TESTS=OFF
+    -DBUILD_TESTS=OFF \
+    -DENABLE_SHERPA_ONNX=OFF \
+    -DENABLE_MODEL_MANAGER_GUI=OFF
 %cmake_build
 
 %install
@@ -73,6 +75,11 @@ install -Dm644 %{SOURCE1} third_party/silero-vad/src/silero_vad/data/silero_vad.
 %{_datadir}/locale/*/LC_MESSAGES/fcitx5-voice-input.mo
 
 %changelog
+* Sun Dec 06 2026 Wenyin Root <ruojiner@hotmail.com> - 0.8.0-1
+- 同步上游 v0.8.0：DeepSeek ASR、本地 sherpa-onnx（手工 spec 关闭本地
+  模型以简化打包）、PulseAudio 异步采集、LLM 热更新与隐私加固
+- 保留本仓库的 PTT、音量电平条、MiMo 后端与通用打包策略
+
 * Thu Nov 05 2026 Wenyin Root <ruojiner@hotmail.com> - 0.6.5-1
 - 修复 PTT 按住说话无反应：恢复采集后未开启 delivery 门禁
 

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(fcitx5-voice-input VERSION 0.6.5 LANGUAGES CXX)
+project(fcitx5-voice-input VERSION 0.8.0 LANGUAGES CXX)
 
 include(GNUInstallDirs)
 
@@ -13,14 +13,17 @@ list(APPEND CMAKE_MODULE_PATH "${CMAKE_SOURCE_DIR}/cmake")
 # ─── Options ─────────────────────────────────────────────────────────────────
 option(BUILD_TESTS "Build unit tests" OFF)
 set(ONNXRUNTIME_ROOT "" CACHE PATH "Path to an ONNX Runtime installation")
+option(ENABLE_SHERPA_ONNX "Enable Sherpa-ONNX local streaming ASR" ON)
+option(ENABLE_MODEL_MANAGER_GUI "Build the Fcitx model manager UI" OFF)
+set(SHERPA_ONNX_ROOT "" CACHE PATH "Path to a sherpa-onnx installation")
 
 # ─── Dependencies ─────────────────────────────────────────────────────────────
 find_package(PkgConfig REQUIRED)
 
-# Fcitx5 core — try "fcitx5" (Arch) then "Fcitx5Core" (Ubuntu/Debian)
-pkg_check_modules(FCITX5 QUIET fcitx5)
+# Fcitx5 core — 最低版本 5.0.21（对齐 Debian 12 CI 下界与 voiceinput.conf.in）
+pkg_check_modules(FCITX5 QUIET "fcitx5>=5.0.21")
 if(NOT FCITX5_FOUND)
-    pkg_check_modules(FCITX5 REQUIRED Fcitx5Core)
+    pkg_check_modules(FCITX5 REQUIRED "Fcitx5Core>=5.0.21")
 endif()
 
 # Determine fcitx5 addon directory (handles multiarch like Ubuntu's lib/x86_64-linux-gnu)
@@ -36,7 +39,8 @@ else()
 endif()
 
 # PulseAudio 采集是必需基线，也兼容现代 PipeWire 桌面的 pipewire-pulse 服务。
-pkg_check_modules(PULSE REQUIRED libpulse-simple libpulse)
+# 运行期 dlopen libpulse.so.0（异步 mainloop API），仅需编译期头文件。
+pkg_check_modules(PULSE REQUIRED libpulse)
 
 # PipeWire 直连采集是可选运行时回退。
 pkg_check_modules(PIPEWIRE QUIET pipewire-0.3)
@@ -48,9 +52,7 @@ if(NOT PIPEWIRE_FOUND)
     message(WARNING "PipeWire not found — building without PipeWire capture backend")
 endif()
 
-# JSON parsing：vendored jsoncpp（静态编入 addon）
-# 发行版的 libjsoncpp 主版本不同（openSUSE .so.27 / Fedora .so.26），动态依赖
-# 会让通用 RPM 绑定单一发行版；静态链接消除该差异。
+# JSON parsing：vendored jsoncpp（静态编入，避免发行版 libjsoncpp 主版本差异）
 add_library(jsoncpp_vendored STATIC
     third_party/jsoncpp/src/json_reader.cpp
     third_party/jsoncpp/src/json_value.cpp
@@ -69,6 +71,9 @@ endif()
 
 # Gzip compression (for Volcengine WebSocket ASR)
 find_package(ZLIB REQUIRED)
+
+# Trusted model catalogue and SHA-256 validation.
+find_package(OpenSSL REQUIRED COMPONENTS Crypto)
 
 # Silero VAD via ONNX Runtime (the only VAD backend).
 # onnxruntime 在运行期 dlopen，不链接；编译只需要头文件。优先使用
@@ -111,6 +116,16 @@ if(NOT ONNXRUNTIME_FOUND)
     endif()
 endif()
 
+# 仅用于 Sherpa-ONNX 子模块的预编译 ONNX Runtime 路径探测（addon 自身不链接）
+find_library(ONNXRUNTIME_LIBRARY
+    NAMES onnxruntime
+    HINTS
+        "${ONNXRUNTIME_ROOT}/lib"
+        "${ONNXRUNTIME_ROOT}/lib64"
+        /usr/lib
+        /usr/local/lib
+)
+
 if(NOT ONNXRUNTIME_FOUND)
     message(FATAL_ERROR "Silero VAD requires ONNX Runtime headers; install onnxruntime (Arch: onnxruntime, Debian: libonnxruntime-dev)")
 endif()
@@ -122,22 +137,152 @@ endif()
 set(VOICE_INPUT_MODEL_DIR "${CMAKE_INSTALL_FULL_DATADIR}/fcitx5/voice-input/models")
 message(STATUS "Silero VAD enabled with model: ${SILERO_VAD_MODEL_SOURCE}")
 
+# Sherpa-ONNX local streaming ASR (optional)
+if(ENABLE_SHERPA_ONNX)
+    if(EXISTS "${CMAKE_SOURCE_DIR}/third_party/sherpa-onnx/CMakeLists.txt")
+        # 优先使用 Submodule 源码内嵌编译
+        set(SHERPA_ONNX_ENABLE_BINARY OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_PYTHON OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_TESTS OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_CHECK OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_PORTAUDIO OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_C_API ON CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_WEBSOCKET OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_TTS OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_SPEAKER_DIARIZATION OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_BUILD_C_API_EXAMPLES OFF CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_USE_PRE_INSTALLED_ONNXRUNTIME_IF_AVAILABLE ON CACHE BOOL "" FORCE)
+        set(SHERPA_ONNX_ENABLE_GPU OFF CACHE BOOL "" FORCE)
+        set(BUILD_SHARED_LIBS ON CACHE BOOL "" FORCE)
+
+        if(ONNXRUNTIME_INCLUDE_DIRS)
+            set(ENV{SHERPA_ONNXRUNTIME_INCLUDE_DIR} "${ONNXRUNTIME_INCLUDE_DIRS}")
+        endif()
+        if(ONNXRUNTIME_LIBRARY)
+            get_filename_component(_ort_libdir "${ONNXRUNTIME_LIBRARY}" DIRECTORY)
+            set(ENV{SHERPA_ONNXRUNTIME_LIB_DIR} "${_ort_libdir}")
+        endif()
+
+        add_subdirectory(third_party/sherpa-onnx EXCLUDE_FROM_ALL)
+
+        set(SHERPA_ONNX_FOUND TRUE)
+        set(SHERPA_ONNX_INCLUDE_DIRS "${CMAKE_SOURCE_DIR}/third_party/sherpa-onnx")
+        set(SHERPA_ONNX_LIBRARIES sherpa-onnx-c-api)
+        set(_sherpa_is_target TRUE)
+        message(STATUS "Sherpa-ONNX ASR enabled via submodule")
+    else()
+        pkg_check_modules(SHERPA_ONNX QUIET sherpa-onnx)
+        if(NOT SHERPA_ONNX_FOUND)
+            find_path(SHERPA_ONNX_INCLUDE_DIR
+                NAMES sherpa-onnx/c-api/c-api.h
+                HINTS
+                    "${SHERPA_ONNX_ROOT}/include"
+                    /usr/include
+                    /usr/local/include
+            )
+            find_library(SHERPA_ONNX_C_API_LIB
+                NAMES sherpa-onnx-c-api
+                HINTS
+                    "${SHERPA_ONNX_ROOT}/lib"
+                    "${SHERPA_ONNX_ROOT}/lib64"
+                    /usr/lib
+                    /usr/local/lib
+            )
+            if(SHERPA_ONNX_INCLUDE_DIR AND SHERPA_ONNX_C_API_LIB)
+                set(SHERPA_ONNX_FOUND TRUE)
+                set(SHERPA_ONNX_INCLUDE_DIRS "${SHERPA_ONNX_INCLUDE_DIR}")
+                set(SHERPA_ONNX_LIBRARIES "${SHERPA_ONNX_C_API_LIB}")
+                get_filename_component(_sherpa_lib_dir "${SHERPA_ONNX_C_API_LIB}" DIRECTORY)
+                find_library(KALDI_FBANK_LIB
+                    NAMES kaldi-native-fbank-core
+                    HINTS "${_sherpa_lib_dir}"
+                )
+                if(KALDI_FBANK_LIB)
+                    list(APPEND SHERPA_ONNX_LIBRARIES "${KALDI_FBANK_LIB}")
+                endif()
+            endif()
+        endif()
+
+        if(SHERPA_ONNX_FOUND)
+            message(STATUS "Sherpa-ONNX ASR enabled with system library: ${SHERPA_ONNX_INCLUDE_DIRS}")
+        else()
+            message(STATUS "sherpa-onnx not found — Sherpa-ONNX backend built in stub mode")
+        endif()
+    endif()
+endif()
+
+# 模型安装器是配置界面调用的一次性进程，不进入 addon 进程。
+if(SHERPA_ONNX_FOUND)
+    find_package(LibArchive REQUIRED)
+    add_executable(voice-input-model-installer
+        src/model_manager/main.cpp
+        src/model_manager/cli.cpp
+        src/model_manager/model_catalog.cpp
+        src/model_manager/model_paths.cpp
+        src/model_manager/sha256.cpp
+        src/model_manager/fs_safe.cpp
+        src/model_manager/safe_remove.cpp
+        src/model_manager/archive_source.cpp
+        src/model_manager/publish.cpp
+        src/model_manager/archive_download.cpp
+        src/model_manager/archive_extract.cpp
+        src/model_manager/install_lock.cpp
+        src/model_manager/install_events.cpp
+        src/model_manager/installed_model.cpp
+        src/model_manager/trial_load.cpp
+        src/model_manager/model_installer.cpp
+    )
+    target_include_directories(voice-input-model-installer PRIVATE
+        src/model_manager ${CURL_INCLUDE_DIRS}
+        ${SHERPA_ONNX_INCLUDE_DIRS}
+    )
+    target_compile_definitions(voice-input-model-installer PRIVATE HAVE_SHERPA_ONNX)
+    target_link_libraries(voice-input-model-installer PRIVATE
+        LibArchive::LibArchive OpenSSL::Crypto CURL::libcurl
+        jsoncpp_vendored ${CMAKE_DL_LIBS}
+    )
+    if(ENABLE_MODEL_MANAGER_GUI)
+        set(VOICE_INPUT_MODEL_GUI_BUILD_TESTS ${BUILD_TESTS})
+        add_subdirectory(src/model_gui)
+        if(NOT TARGET voice-input-model-gui-qt5 AND
+           NOT TARGET voice-input-model-gui-qt6)
+            message(FATAL_ERROR
+                "Model management needs Fcitx Qt WidgetsAddons and Qt Widgets/DBus. "
+                "Install Qt 5 or Qt 6 development dependencies, or explicitly "
+                "configure -DENABLE_MODEL_MANAGER_GUI=OFF.")
+        endif()
+    endif()
+endif()
+
 # ─── Sources ──────────────────────────────────────────────────────────────────
 set(ADDON_SOURCES
     src/addon/engine.cpp
     src/addon/engine_results.cpp
+    src/addon/engine_backend.cpp
+    src/addon/engine_asr_prepare.cpp
     src/addon/vad/vad.cpp
     src/addon/vad/silero_vad.cpp
     src/addon/pipeline/pipeline.cpp
     src/addon/pipeline/result_coordinator.cpp
     src/addon/asr/openai_asr.cpp
+    src/addon/asr/deepseek_asr.cpp
     src/addon/asr/realtime_asr.cpp
     src/addon/asr/mistral_asr.cpp
     src/addon/asr/volcengine_asr.cpp
+    src/addon/asr/sherpa_onnx_asr.cpp
+    src/addon/asr/sherpa_offline_asr.cpp
     src/addon/asr/asr_engine.cpp
     src/addon/asr/session_reaper.cpp
     src/addon/asr/utils/base64.cpp
+    src/addon/asr/utils/wav_encoder.cpp
+    src/addon/asr/utils/sherpa_paths.cpp
+    src/addon/asr/utils/sherpa_model_verify.cpp
+    src/addon/asr/utils/sherpa_model_resolver.cpp
     src/addon/asr/utils/chat_asr_request.cpp
+    src/model_manager/model_catalog.cpp
+    src/model_manager/model_paths.cpp
+    src/model_manager/model_verify.h
+    src/model_manager/sha256.cpp
     src/addon/llm/llm_client.cpp
 )
 
@@ -149,6 +294,8 @@ list(APPEND ADDON_SOURCES src/addon/capture/pulse_audio_capture.cpp)
 
 set(ADDON_HEADERS
     src/addon/engine.h
+    src/addon/engine_backend.h
+    src/addon/engine_asr_prepare.h
     src/addon/types.h
     src/addon/config/voiceinput-config.h
     src/addon/capture/audio_capture.h
@@ -156,18 +303,33 @@ set(ADDON_HEADERS
     src/addon/vad/silero_vad.h
     src/addon/asr/asr_engine.h
     src/addon/asr/asr_session.h
+    src/addon/asr/batch_asr_session.h
+    src/addon/asr/streaming_asr_session.h
     src/addon/asr/session_reaper.h
     src/addon/pipeline/ordered_result_buffer.h
     src/addon/pipeline/result_coordinator.h
     src/addon/asr/openai_asr.h
+    src/addon/asr/deepseek_asr.h
+    src/addon/asr/protocol/deepseek_protocol.h
     src/addon/asr/realtime_asr.h
     src/addon/asr/mistral_asr.h
     src/addon/asr/volcengine_asr.h
+    src/addon/asr/sherpa_onnx_asr.h
+    src/addon/asr/sherpa_offline_asr.h
     src/addon/llm/llm_client.h
     src/addon/pipeline/pipeline.h
+    src/addon/backend_registry.h
     src/addon/utils/audio_buffer.h
+    src/addon/utils/pcm_convert.h
+    src/addon/utils/timing.h
     src/addon/utils/thread_safe_queue.h
     src/addon/asr/utils/base64.h
+    src/addon/asr/utils/curl_callbacks.h
+    src/addon/asr/utils/multipart_form.h
+    src/addon/asr/utils/text_utils.h
+    src/addon/asr/utils/wav_encoder.h
+    src/addon/asr/utils/ws_connect.h
+    src/addon/asr/utils/sherpa_paths.h
     src/addon/asr/utils/chat_asr_request.h
 )
 
@@ -188,7 +350,27 @@ target_include_directories(voice-input-addon PRIVATE
     ${CURL_INCLUDE_DIRS}
     ${ONNXRUNTIME_INCLUDE_DIRS}
     src/addon
+    src/model_manager
 )
+if(SHERPA_ONNX_FOUND)
+    target_include_directories(voice-input-addon PRIVATE ${SHERPA_ONNX_INCLUDE_DIRS})
+    target_link_libraries(voice-input-addon PRIVATE ${SHERPA_ONNX_LIBRARIES})
+    target_compile_definitions(voice-input-addon PRIVATE HAVE_SHERPA_ONNX)
+    if(_sherpa_is_target)
+        # submodule 模式：sherpa 库与 addon 安装在同一目录，$ORIGIN 即可解析。
+        # 不把标准库目录写进 RUNPATH：rpmbuild 的 check-rpaths 会拒绝
+        # "standard runpath '/usr/lib64'"，普通库路径由 ldconfig 负责。
+        set_target_properties(voice-input-addon PROPERTIES
+            BUILD_RPATH "$<TARGET_FILE_DIR:sherpa-onnx-c-api>"
+            INSTALL_RPATH "$ORIGIN:$ORIGIN/.."
+        )
+    elseif(_sherpa_lib_dir)
+        set_target_properties(voice-input-addon PROPERTIES
+            BUILD_RPATH "${_sherpa_lib_dir}"
+            INSTALL_RPATH "$ORIGIN:$ORIGIN/.."
+        )
+    endif()
+endif()
 # 录音库仅在编译期需要头文件（结构体/枚举/宏定义）；
 # 运行期通过 dlopen 按需加载（见 pulse/pipewire capture 的 LoadLib），
 # 因此不链接这两个库——避免 DT_NEEDED 硬依赖，库升级/soname 变更时 addon 仍可加载。
@@ -203,6 +385,7 @@ target_link_libraries(voice-input-addon PRIVATE
     ${CMAKE_DL_LIBS}
     CURL::libcurl
     ZLIB::ZLIB
+    OpenSSL::Crypto
 )
 
 target_compile_definitions(voice-input-addon PRIVATE
@@ -210,6 +393,9 @@ target_compile_definitions(voice-input-addon PRIVATE
     FCITX_GETTEXT_DOMAIN="fcitx5-voice-input"
     VOICE_INPUT_LOCALE_DIR="${CMAKE_INSTALL_FULL_LOCALEDIR}"
 )
+if(TARGET voice-input-model-gui-qt5 OR TARGET voice-input-model-gui-qt6)
+    target_compile_definitions(voice-input-addon PRIVATE HAVE_MODEL_MANAGER_GUI)
+endif()
 if(PIPEWIRE_FOUND)
     target_compile_definitions(voice-input-addon PRIVATE HAVE_PIPEWIRE)
 endif()
@@ -244,7 +430,6 @@ target_compile_definitions(voice-input-addon PRIVATE
 if(ONNXRUNTIME_CFLAGS_OTHER)
     target_compile_options(voice-input-addon PRIVATE ${ONNXRUNTIME_CFLAGS_OTHER})
 endif()
-# onnxruntime 运行期 dlopen，无需链接或 link directories
 
 # ─── Addon Config ──────────────────────────────────────────────────────────────
 # Generate addon .conf from .conf.in template (substitutes @PROJECT_VERSION@)
@@ -258,6 +443,18 @@ configure_file(
 install(TARGETS voice-input-addon
     LIBRARY DESTINATION ${FCITX5_ADDON_DIR}
 )
+
+if(SHERPA_ONNX_FOUND AND _sherpa_is_target)
+    install(TARGETS sherpa-onnx-c-api
+        LIBRARY DESTINATION ${FCITX5_ADDON_DIR}
+    )
+endif()
+
+if(TARGET voice-input-model-installer)
+    install(TARGETS voice-input-model-installer
+        RUNTIME DESTINATION ${FCITX5_ADDON_DIR}
+    )
+endif()
 
 install(FILES ${CMAKE_BINARY_DIR}/share/fcitx5/addon/voiceinput.conf
     DESTINATION share/fcitx5/addon
@@ -292,43 +489,27 @@ endif()
 # ─── Packaging ──────────────────────────────────────────────────────────────
 set(CPACK_PACKAGE_NAME "fcitx5-voice-input")
 set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
-set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Fcitx5 voice input addon with ASR via OpenAI-compatible API")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "Fcitx5 voice input addon")
 set(CPACK_PACKAGE_VENDOR "WenYin Community")
 set(CPACK_PACKAGE_CONTACT "Wenyin Root <ruojiner@hotmail.com>")
-set(CPACK_PACKAGE_HOMEPAGE_URL "https://github.com/WenYin-Community/fcitx5-voice-input")
-# 详细描述（DEB/RPM 正文，首行已由 SUMMARY 提供）
-set(CPACK_PACKAGE_DESCRIPTION
-"Captures audio via PulseAudio (or PipeWire fallback), detects speech
-segments with Silero ONNX VAD, and transcribes via OpenAI-compatible or
-Volcengine Doubao streaming ASR. Supports VAD auto-segmentation and
-push-to-talk, with optional LLM post-processing.")
 
-# DEB package
+# 通用 DEB（Debian 12 基线构建，可在 Debian/Ubuntu 系安装）：
+# - libcurl4 为 Debian 12/13 包名，Ubuntu 24.04 起改为 libcurl4t64；libpulse0 同理。
+# - 关闭 SHLIBDEPS：onnxruntime 在运行期 dlopen，用户需自行安装 >= 1.20 运行时。
 set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
 set(CPACK_DEBIAN_PACKAGE_MAINTAINER "Wenyin Root <ruojiner@hotmail.com>")
 set(CPACK_DEBIAN_PACKAGE_SECTION "libs")
-# 正文描述需显式设置：CPack 默认描述文件会盖掉 CPACK_PACKAGE_DESCRIPTION
-set(CPACK_DEBIAN_PACKAGE_DESCRIPTION "${CPACK_PACKAGE_DESCRIPTION}")
-# 通用 DEB（Debian 12 基线构建，可在 Debian/Ubuntu 系安装）：
-# - libcurl4 为 Debian 12/13 包名，Ubuntu 24.04 起改为 libcurl4t64，用备选声明；
-# - 关闭 SHLIBDEPS：onnxruntime 不在 Debian/Ubuntu 官方仓库，自动依赖会锁定
-#   具体 soname 版本；用户需自行安装 onnxruntime 运行时（见 README）。
-set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libcurl4 | libcurl4t64, zlib1g, libpulse0 | libpulse0t64" CACHE STRING "DEB runtime dependencies (generic)")
-# PulseAudio 客户端库是基础录音能力的必需依赖；PipeWire 直连仅作可选回退。
+set(CPACK_DEBIAN_PACKAGE_DEPENDS "fcitx5, libcurl4 | libcurl4t64, zlib1g, libpulse0 | libpulse0t64, libarchive13 | libarchive13t64, libssl3 | libssl3t64" CACHE STRING "DEB runtime dependencies (generic)")
 set(CPACK_DEBIAN_PACKAGE_RECOMMENDS "libpipewire-0.3-0" CACHE STRING "DEB optional PipeWire capture fallback")
 set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS OFF CACHE BOOL "Compute DEB dependencies with dpkg-shlibdeps")
-set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "${CPACK_PACKAGE_HOMEPAGE_URL}")
+set(CPACK_DEBIAN_PACKAGE_HOMEPAGE "https://github.com/WenYin-Community/fcitx5-voice-input")
 
-# 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖按包名声明，不锁版本。
-# dlopen 加载的录音库不会形成 ELF 依赖，需要显式声明运行时包名。
-set(CPACK_RPM_FILE_NAME RPM-DEFAULT) # fcitx5-voice-input-0.6.5-1.x86_64.rpm
+# 通用 RPM（openSUSE Tumbleweed 基线构建）：依赖只设下限，不锁版本。
+set(CPACK_RPM_FILE_NAME RPM-DEFAULT)
 set(CPACK_RPM_PACKAGE_LICENSE "LGPL-3.0-or-later")
 set(CPACK_RPM_PACKAGE_GROUP "Unspecified")
 set(CPACK_RPM_PACKAGE_RELEASE "1")
 set(CPACK_RPM_PACKAGE_REQUIRES "onnxruntime >= 1.20" CACHE STRING "RPM runtime dependencies (generic, may be extended by CI)")
-# onnxruntime 用 version script 导出 VERS_x.y.z 符号版本节点，rpmbuild 会据此
-# 生成 libonnxruntime.so.1(VERS_x.y.z) 的精确依赖；发行版升级后节点名变化，
-# 旧包便无法安装。过滤这条自动依赖，改由包名 onnxruntime 声明（不锁版本）。
-set(CPACK_RPM_SPEC_MORE_DEFINE "%global __requires_exclude ^libonnxruntime\\\\.so\\\\.1")
+set(CPACK_RPM_SPEC_MORE_DEFINE "%global __requires_exclude ^libonnxruntime\\.so\\.1")
 
 include(CPack)

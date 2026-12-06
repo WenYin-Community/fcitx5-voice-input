@@ -1,12 +1,6 @@
 #include "openai_asr.h"
 
-#include <algorithm>
-#include <array>
-#include <chrono>
-#include <cstring>
-#include <mutex>
-#include <sstream>
-#include <thread>
+#include <ctime>
 
 #include <curl/curl.h>
 #include <fcitx-utils/log.h>
@@ -14,105 +8,19 @@
 
 #include "utils/base64.h"
 #include "utils/chat_asr_request.h"
-
-using namespace std::chrono_literals;
+#include "utils/curl_callbacks.h"
+#include "utils/multipart_form.h"
+#include "utils/text_utils.h"
+#include "utils/wav_encoder.h"
 
 namespace fcitx {
-namespace {
-
-#pragma pack(push, 1)
-struct WavHeader {
-    char riff[4] = {'R', 'I', 'F', 'F'};
-    uint32_t fileSize = 0;
-    char wave[4] = {'W', 'A', 'V', 'E'};
-    char fmt[4] = {'f', 'm', 't', ' '};
-    uint32_t fmtSize = 16;
-    uint16_t audioFormat = 1;       // PCM
-    uint16_t numChannels = 1;       // mono
-    uint32_t sampleRate = 16000;
-    uint32_t byteRate = 32000;      // sampleRate * 1 * 2
-    uint16_t blockAlign = 2;        // 1 * 2
-    uint16_t bitsPerSample = 16;
-    char data[4] = {'d', 'a', 't', 'a'};
-    uint32_t dataSize = 0;
-};
-#pragma pack(pop)
-
-std::vector<uint8_t> FloatPcmToWav(const float* pcm, size_t frames) {
-    WavHeader header;
-    size_t dataBytes = frames * sizeof(int16_t);
-    header.fileSize = static_cast<uint32_t>(sizeof(WavHeader) - 8 + dataBytes);
-    header.dataSize = static_cast<uint32_t>(dataBytes);
-
-    std::vector<uint8_t> wav(sizeof(WavHeader) + dataBytes);
-    std::memcpy(wav.data(), &header, sizeof(WavHeader));
-
-    auto* samplePtr = reinterpret_cast<int16_t*>(wav.data() + sizeof(WavHeader));
-    for (size_t i = 0; i < frames; ++i) {
-        float s = pcm[i];
-        if (s < -1.0f) s = -1.0f;
-        if (s > 1.0f) s = 1.0f;
-        samplePtr[i] = static_cast<int16_t>(s * 32767.0f);
-    }
-    return wav;
-}
-
-size_t WriteCallback(void* contents, size_t size, size_t nmemb, void* userp) {
-    auto* response = static_cast<std::string*>(userp);
-    response->append(static_cast<char*>(contents), size * nmemb);
-    return size * nmemb;
-}
-
-// 进度回调：会话被取消时中断在途 HTTP 传输（返回非 0 中止请求）
-int CancelProgressCallback(void* clientp, curl_off_t, curl_off_t, curl_off_t,
-                           curl_off_t) {
-    auto* cancelled = static_cast<std::atomic<bool>*>(clientp);
-    return cancelled->load() ? 1 : 0;
-}
-
-// Base64 编码已提取到 utils/base64.h，此处复用公共实现。
-
-std::string BuildMultipartBody(const std::vector<uint8_t>& wavData,
-                               const std::string& model,
-                               const std::string& language,
-                               const std::string& boundary) {
-    std::ostringstream body;
-
-    body << "--" << boundary << "\r\n"
-         << "Content-Disposition: form-data; name=\"model\"\r\n\r\n"
-         << model << "\r\n";
-
-    if (!language.empty()) {
-        body << "--" << boundary << "\r\n"
-             << "Content-Disposition: form-data; name=\"language\"\r\n\r\n"
-             << language << "\r\n";
-    }
-
-    body << "--" << boundary << "\r\n"
-         << "Content-Disposition: form-data; name=\"file\"; filename=\"audio.wav\"\r\n"
-         << "Content-Type: audio/wav\r\n\r\n";
-
-    auto bodyStr = body.str();
-
-    std::string result;
-    result.reserve(bodyStr.size() + wavData.size() + boundary.size() + 8);
-    result += bodyStr;
-    result.append(reinterpret_cast<const char*>(wavData.data()), wavData.size());
-    result += "\r\n--" + boundary + "--\r\n";
-
-    return result;
-}
-
-} // namespace
 
 // ── OpenaiAsrSession ─────────────────────────────────────────
 
 OpenaiAsrSession::OpenaiAsrSession(const AsrEngine::Config& config,
                                    AsrSession::ErrorCallback errorCb,
-                                   uint64_t sessionId) {
-    state_->sessionId = sessionId;
-    errorCb_ = std::move(errorCb);
-
+                                   uint64_t sessionId)
+    : BatchAsrSession(std::move(errorCb), sessionId, "[voice-input:openai]") {
     apiEndpoint_ = config.apiEndpoint;
     apiKey_ = config.apiKey;
     authScheme_ = config.authScheme.empty() ? "bearer" : config.authScheme;
@@ -126,61 +34,7 @@ OpenaiAsrSession::OpenaiAsrSession(const AsrEngine::Config& config,
                  << " model=" << modelName_;
 }
 
-void OpenaiAsrSession::StartWorker() {
-    // OpenAI doesn't start the worker until End()
-}
-
-OpenaiAsrSession::~OpenaiAsrSession() {
-    Cancel();
-    JoinWithTimeout(5s);
-}
-
-void OpenaiAsrSession::FeedAudio(const float* pcm, size_t frames) {
-    if (state_->cancelled) return;
-    std::lock_guard<std::mutex> lock(bufferMutex_);
-    pcmBuffer_.insert(pcmBuffer_.end(), pcm, pcm + frames);
-}
-
-void OpenaiAsrSession::End() {
-    state_->finished = true;
-    std::vector<float> buffer;
-    {
-        std::lock_guard<std::mutex> lock(bufferMutex_);
-        if (pcmBuffer_.empty()) return;
-        buffer.swap(pcmBuffer_);
-    }
-    // 用 shared_from_this 保活会话：worker 线程可能因慢网络在 JoinWithTimeout
-    // 超时后被 detach，此时会话对象仍必须存活，否则成员访问构成 use-after-free。
-    auto self = std::static_pointer_cast<OpenaiAsrSession>(shared_from_this());
-    state_->workerDone.store(false, std::memory_order_release);
-    workerThread_ = std::make_unique<std::thread>(
-        [self, buf = std::move(buffer)]() mutable {
-            self->TranscribeWorker(std::move(buf));
-            self->state_->workerDone.store(true, std::memory_order_release);
-        });
-}
-
-void OpenaiAsrSession::Cancel() {
-    state_->cancelled = true;
-}
-
-void OpenaiAsrSession::JoinWithTimeout(std::chrono::milliseconds timeout) {
-    if (workerThread_ && workerThread_->joinable()) {
-        if (workerThread_->get_id() == std::this_thread::get_id()) {
-            // worker 持有最后一个会话引用时，析构会在自身线程执行，不能 join 自身。
-            workerThread_->detach();
-        } else if (WaitForWorkerCompletion(state_->workerDone, timeout)) {
-            workerThread_->join();
-        } else {
-            FCITX_WARN() << "[voice-input:openai] Join timeout session="
-                         << state_->sessionId;
-            workerThread_->detach();
-        }
-    }
-    workerThread_.reset();
-}
-
-void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
+void OpenaiAsrSession::Transcribe(std::vector<float> pcm) {
     auto state = state_; // capture shared_ptr
 
     // Build WAV
@@ -228,7 +82,13 @@ void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
         // language=auto 不发送（SiliconFlow 等端点严格校验，未知/非法字段会 400）
         const std::string language = (language_ == "auto") ? "" : language_;
         std::string boundary = "----VoiceInputFormBoundary" + std::to_string(time(nullptr));
-        multipartBody = BuildMultipartBody(wavData, modelName_, language, boundary);
+        std::vector<TextPart> fields;
+        fields.push_back(TextPart{"model", modelName_});
+        if (!language.empty()) {
+            fields.push_back(TextPart{"language", language});
+        }
+        multipartBody = BuildMultipartBody(boundary, fields, wavData,
+                                           "audio.wav", "audio/wav");
         contentType = "Content-Type: multipart/form-data; boundary=" + boundary;
         headers = curl_slist_append(headers, contentType.c_str());
         curl_easy_setopt(curl, CURLOPT_POSTFIELDS, multipartBody.c_str());
@@ -322,12 +182,11 @@ void OpenaiAsrSession::TranscribeWorker(std::vector<float> pcm) {
         return;
     }
 
-    text.erase(0, text.find_first_not_of(" \t\n\r"));
-    text.erase(text.find_last_not_of(" \t\n\r") + 1);
+    text = TrimAsciiWhitespace(text);
 
-    // 转写文本属敏感个人信息，降级为 DEBUG（默认 INFO 级别不落盘内容）
+    // 转写文本属敏感个人信息，日志仅记录长度而非内容（PRD R-23）
     FCITX_DEBUG() << "[voice-input:openai] final session=" << state->sessionId
-                  << " \"" << text << "\"";
+                  << " len=" << text.size();
     if (resultCb_) resultCb_(text, true, state->sessionId);
 }
 
@@ -339,23 +198,9 @@ bool OpenaiAsrEngine::Init(const Config& config) {
 }
 
 AsrSessionStart OpenaiAsrEngine::StartSession() {
-    uint64_t sid;
-    std::optional<uint64_t> cancelledSessionId;
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        cancelledSessionId = CancelOldestSessionIfLimitReachedLocked();
-        sid = NextSessionId();
-    }
-
-    auto session = std::make_shared<OpenaiAsrSession>(
-        config_, errorCb_, sid);
-    session->SetResultCallback(resultCb_);
-
-    {
-        std::lock_guard<std::mutex> lock(sessionsMutex_);
-        sessions_[sid] = session;
-    }
-    return {std::move(session), cancelledSessionId};
+    return StartSessionWith([this](uint64_t sid) {
+        return std::make_shared<OpenaiAsrSession>(config_, errorCb_, sid);
+    });
 }
 
 } // namespace fcitx

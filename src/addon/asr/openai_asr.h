@@ -1,32 +1,24 @@
 #pragma once
 
-#include <memory>
-#include <thread>
-#include <atomic>
-#include <vector>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 #include "asr_engine.h"
-#include "asr_session.h"
+#include "batch_asr_session.h"
 
 namespace fcitx {
 
-class OpenaiAsrSession : public AsrSession {
+class OpenaiAsrSession : public BatchAsrSession {
 public:
     OpenaiAsrSession(const AsrEngine::Config& config,
                      AsrSession::ErrorCallback errorCb,
                      uint64_t sessionId);
-    ~OpenaiAsrSession() override;
 
-    void FeedAudio(const float* pcm, size_t frames) override;
-    void End() override;
-    void Cancel() override;
-    void JoinWithTimeout(std::chrono::milliseconds timeout) override;
-    void StartWorker() override;
+protected:
+    void Transcribe(std::vector<float> pcm) override;
 
 private:
-    void TranscribeWorker(std::vector<float> pcm);
-
     std::string apiEndpoint_;
     std::string apiKey_;
     std::string authScheme_ = "bearer";  // "bearer" or "api-key" (MiMo)
@@ -34,9 +26,6 @@ private:
     std::string language_;
     std::string apiMode_;
     bool enableItn_{true};
-    std::vector<float> pcmBuffer_;
-    std::mutex bufferMutex_;
-    std::unique_ptr<std::thread> workerThread_;
 };
 
 class OpenaiAsrEngine : public AsrEngine {

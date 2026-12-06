@@ -10,11 +10,6 @@ on:
       - '.gitignore'
   pull_request:
     branches: [main]
-    paths-ignore:
-      - 'docs/**'
-      - '**.md'
-      - 'LICENSE'
-      - '.gitignore'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -24,57 +19,12 @@ permissions:
   contents: read
 
 jobs:
-  # 通用包：openSUSE Tumbleweed 构建通用 RPM，Debian 12 构建通用 DEB。
-  # 依赖按包名/soname 声明、不锁版本（见 CMakeLists.txt 与 distro 脚本）。
-  # Debian 12 job 同时承担链接校验与单元测试（run_verify），只跑一次。
+  # 2 基线通用包矩阵：Debian 12（DEB + 链接校验 + 单元测试）、
+  # openSUSE Tumbleweed（RPM），承载于可复用工作流 build-matrix.yml，
+  # 与 release.yml 共用同一份定义（避免两份矩阵漂移）。
   build:
-    name: build (${{ matrix.package }})
-    runs-on: ubuntu-latest
-    container: ${{ matrix.container }}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - name: debian-12
-            package: DEB
-            container: debian:12
-            onnx: download
-            cpack: DEB
-            verify: "true"
-            git_cmd: apt-get update -qq && apt-get install -y -qq git
-          - name: opensuse-tumbleweed
-            package: RPM
-            container: opensuse/tumbleweed
-            onnx: download
-            cpack: RPM
-            verify: "false"
-            git_cmd: zypper --non-interactive --gpg-auto-import-keys refresh && zypper --non-interactive install -y git
-    steps:
-      # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
-      # submodules 支持提供 git（REST 回退不支持 submodules）
-      - name: Install git (container bootstrap)
-        shell: bash
-        run: ${{ matrix.git_cmd }}
-
-      - uses: actions/checkout@v7
-        with:
-          submodules: recursive
-
-      - uses: ./.github/actions/build
-        with:
-          distro: ${{ matrix.name }}
-          onnx_strategy: ${{ matrix.onnx }}
-          cpack_generator: ${{ matrix.cpack }}
-          run_verify: ${{ matrix.verify }}
-
-      - uses: actions/upload-artifact@v7
-        with:
-          name: package-${{ matrix.package }}
-          path: |
-            *.deb
-            *.rpm
-          if-no-files-found: error
-          retention-days: 1
+    name: build matrix + verify
+    uses: ./.github/workflows/build-matrix.yml
 
   # 回归防护：PulseAudio 是必需基线，PipeWire 为可选回退，
   # 确保缺失 PipeWire 时仍能构建，且产物不引用 PipeWire 符号。

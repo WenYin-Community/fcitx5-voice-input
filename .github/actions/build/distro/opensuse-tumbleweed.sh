@@ -13,12 +13,17 @@ $RUN zypper --non-interactive --gpg-auto-import-keys refresh
 # 容器默认带 busybox-gawk，与 rpm-build 依赖的 gawk 包冲突（滚动版镜像布局
 # 差异），显式移除以消除依赖解析冲突
 $RUN zypper --non-interactive remove -y busybox-gawk || true
-$RUN zypper --non-interactive install -y \
+$RUN zypper --non-interactive install -y --allow-downgrade \
     git curl gcc-c++ cmake pkg-config \
-    fcitx5-devel libcurl-devel zlib-devel \
+    fcitx5-devel jsoncpp-devel libcurl-devel zlib-devel \
+    libarchive-devel libopenssl-devel \
     gettext-runtime rpm-build \
     ${CAPTURE_PKGS:-pipewire-devel libpulse-devel}
 
-# onnxruntime 只用于编译期头文件（download 策略），运行期由系统提供；
-# 依赖声明只设下限（>= 1.20），不锁具体版本。
+if [ "${ONNX_STRATEGY:-download}" = "system" ]; then
+    $RUN zypper --non-interactive install -y --allow-downgrade onnxruntime-devel
+fi
+
+# 通用 RPM：pulse 用 soname、onnxruntime 用包名并只设下限
 echo "CPACK_RPM_PACKAGE_REQUIRES=libpulse.so.0()(64bit), onnxruntime >= 1.20" >> "${GITHUB_ENV}"
+

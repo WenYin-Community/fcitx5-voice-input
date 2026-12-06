@@ -20,29 +20,31 @@
 #include <fcitx/addonmanager.h>
 #include <fcitx/inputcontext.h>
 #include <fcitx/inputpanel.h>
-#include <fcitx/text.h>
 #include <fcitx/instance.h>
 #include <fcitx/userinterface.h>
 
 #include "engine.h"
 
-#include "asr/openai_asr.h"
-#include "asr/realtime_asr.h"
-#include "asr/mistral_asr.h"
-#include "asr/volcengine_asr.h"
+#include "backend_registry.h"
 #include "llm/llm_client.h"
+#include "utils/timing.h"
 
 namespace fcitx {
 
 namespace {
 
-// 配置文件可能含 API Key 等敏感凭据，保存后收紧为仅所有者可读写
+// 配置文件可能含 API Key 等敏感凭据，保存后收紧为仅所有者可读写。
+// 必须使用 PkgConfig 类型：readAsIni/safeSaveAsIni 默认写的就是
+// StandardPathsType::PkgConfig（$XDG_CONFIG_HOME/fcitx5），用 Config
+// 会 chmod 到 $XDG_CONFIG_HOME/conf/... 这个不存在的路径，凭据文件保持 0644。
 void RestrictConfigFilePermissions(const std::string& relativePath) {
 #ifdef VOICE_INPUT_HAS_STANDARDPATHS
-    auto configDir = StandardPaths::global().userDirectory(StandardPathsType::Config);
+    auto configDir =
+        StandardPaths::global().userDirectory(StandardPathsType::PkgConfig);
     std::string fullPath = (configDir / relativePath).string();
 #else
-    auto configDir = StandardPath::global().userDirectory(StandardPath::Type::Config);
+    auto configDir =
+        StandardPath::global().userDirectory(StandardPath::Type::PkgConfig);
     std::string fullPath = configDir + "/" + relativePath;
 #endif
     if (::chmod(fullPath.c_str(), S_IRUSR | S_IWUSR) != 0) {
@@ -51,27 +53,29 @@ void RestrictConfigFilePermissions(const std::string& relativePath) {
     }
 }
 
-// 端点走明文协议且非本机回环时，API Key 将明文传输，给出醒目警告
-bool EndpointUsesPlaintext(const std::string& endpoint) {
-    if (endpoint.empty()) return false;
-    if (endpoint.rfind("https://", 0) == 0 || endpoint.rfind("wss://", 0) == 0)
-        return false;
-    if (endpoint.rfind("http://", 0) == 0 || endpoint.rfind("ws://", 0) == 0) {
-        if (endpoint.find("localhost") != std::string::npos ||
-            endpoint.find("127.0.0.1") != std::string::npos ||
-            endpoint.find("[::1]") != std::string::npos)
-            return false;
-        return true;
-    }
-    return false;
-}
+// 端点明文警告与后端工厂见 engine_backend.cpp（需要在后台线程安全执行）。
 
 } // namespace
 
 VoiceInputEngine::VoiceInputEngine(Instance* instance)
     : instance_(instance), pipeline_(std::make_unique<Pipeline>()) {
+#ifndef HAVE_MODEL_MANAGER_GUI
+    // 不展示无法打开的入口；仅在显式禁用 GUI 或未编译 Sherpa 时隐藏。
+    sherpaOnnxConfig_.modelManager.setHidden(true);
+    sherpaOfflineConfig_.modelManager.setHidden(true);
+#endif
     fcitx::registerDomain(FCITX_GETTEXT_DOMAIN, VOICE_INPUT_LOCALE_DIR);
     eventDispatcher_.attach(&instance_->eventLoop());
+    // 完成回调只在主线程、且只在本对象存活期间被调用（定时器随本对象析构）。
+    asrPreparer_ = std::make_unique<AsrPrepareCoordinator>(
+        instance_->eventLoop(),
+        [](const AsrBackendSnapshot& snapshot) {
+            return CreateAsrEngine(snapshot);
+        },
+        [this](uint64_t generation, std::unique_ptr<AsrEngine> engine,
+               const std::string& error) {
+            ApplyPreparedAsrBackend(generation, std::move(engine), error);
+        });
     reloadConfig();
     // Core calls deactivate with the original FocusOut/SwitchInputMethod event
     // (fcitx5 5.1.22 instance.cpp), not its later notification event.
@@ -106,20 +110,27 @@ VoiceInputEngine::VoiceInputEngine(Instance* instance)
 
 VoiceInputEngine::~VoiceInputEngine() {
     eventWatchers_.clear();
+    // 不 join 后台准备线程：它只持有自己的快照与结果槽，实例销毁后仍可安全跑完
+    // 并自行析构结果（详见 engine_backend.h 的生命周期约束）。
+    asrPreparer_.reset();
     pipeline_->Abort();
     eventDispatcher_.detach();
 }
 
 void VoiceInputEngine::reloadConfig() {
     readAsIni(config_, "conf/voiceinput.conf");
-    readAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
-    readAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
-    readAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
+    // 子配置路径 / INI 文件名只来自注册表，避免多点手写同步。
+    for (const auto& backend : kAsrBackends) {
+        if (auto* subConfig = SubConfigForSlot(backend.configSlot)) {
+            readAsIni(*subConfig, backend.iniFile);
+        }
+    }
     FCITX_INFO() << "[voice-input] reloadConfig: backend="
                  << *config_.activeBackend;
 }
 
 void VoiceInputEngine::setConfig(const RawConfig& rawConfig) {
+    const std::string previousBackend = *config_.activeBackend;
     config_.load(rawConfig, true);
     FCITX_INFO() << "[voice-input] setConfig: backend="
                  << *config_.activeBackend;
@@ -128,58 +139,142 @@ void VoiceInputEngine::setConfig(const RawConfig& rawConfig) {
     RestrictConfigFilePermissions("conf/voiceinput.conf");
     FCITX_INFO() << "[voice-input] setConfig saved=" << saved;
 
-    if (initialized_) {
-        pipeline_->SetConfig(config_);
-        ReloadActiveAsrClient();
+    if (!initialized_) return;
+    pipeline_->SetConfig(config_);
+
+    // 只在后端选择变化、或当前没有可用引擎且没有在途准备时重建：
+    // 仅调整 VAD 参数不该重新加载本地模型。
+    const bool backendChanged = (*config_.activeBackend != previousBackend);
+    const bool needsEngine =
+        installedBackend_.empty() && !asrPreparer_->IsPreparing();
+    if (backendChanged || needsEngine) {
+        ReloadAsrBackend(backendChanged ? "backend-changed" : "engine-missing");
     }
 }
 
 const Configuration* VoiceInputEngine::getSubConfig(
     const std::string& path) const {
-    FCITX_INFO() << "[voice-input] getSubConfig: path=" << path;
-    if (path == "asr/openai") {
-        return &openaiConfig_;
+    // GUI 会周期性轮询状态路径，不能刷 INFO。
+    FCITX_DEBUG() << "[voice-input] getSubConfig: path=" << path;
+    if (const auto* backend = FindAsrBackendByConfigPath(path)) {
+        return SubConfigForSlot(backend->configSlot);
     }
-    if (path == "asr/volcengine") {
-        return &volcengineConfig_;
+    // 只读运行状态镜像（不落盘；写入被 setSubConfig 忽略），供 GUI 轮询。
+    if (path == "model/status/online") {
+        return &onlineModelStatus_;
     }
-    if (path == "asr/mistral") {
-        return &mistralConfig_;
+    if (path == "model/status/offline") {
+        return &offlineModelStatus_;
     }
     FCITX_WARN() << "[voice-input] getSubConfig: unknown path=" << path;
     return nullptr;
 }
 
+Configuration* VoiceInputEngine::SubConfigForSlot(AsrConfigSlot slot) {
+    return const_cast<Configuration*>(
+        static_cast<const VoiceInputEngine*>(this)->SubConfigForSlot(slot));
+}
+
+const Configuration* VoiceInputEngine::SubConfigForSlot(
+    AsrConfigSlot slot) const {
+    switch (slot) {
+    case AsrConfigSlot::Openai:
+        return &openaiConfig_;
+    case AsrConfigSlot::Deepseek:
+        return &deepseekConfig_;
+    case AsrConfigSlot::Volcengine:
+        return &volcengineConfig_;
+    case AsrConfigSlot::Mistral:
+        return &mistralConfig_;
+    case AsrConfigSlot::SherpaOnnx:
+        return &sherpaOnnxConfig_;
+    case AsrConfigSlot::SherpaOffline:
+        return &sherpaOfflineConfig_;
+    }
+    return nullptr;
+}
+
+bool VoiceInputEngine::AutoCommitForBackend(const std::string& backend) const {
+    const auto* descriptor = FindAsrBackend(backend);
+    // 没有 AutoCommit 配置项（或未知后端）时保持自动上屏。
+    if (!descriptor || !descriptor->hasAutoCommit) return true;
+    switch (descriptor->configSlot) {
+    case AsrConfigSlot::Openai:
+        return openaiConfig_.autoCommit.value();
+    case AsrConfigSlot::Deepseek:
+        return deepseekConfig_.autoCommit.value();
+    case AsrConfigSlot::SherpaOnnx:
+        return sherpaOnnxConfig_.autoCommit.value();
+    case AsrConfigSlot::SherpaOffline:
+        return sherpaOfflineConfig_.autoCommit.value();
+    case AsrConfigSlot::Volcengine:
+    case AsrConfigSlot::Mistral:
+        return true;
+    }
+    return true;
+}
+
 void VoiceInputEngine::setSubConfig(const std::string& path,
                                     const RawConfig& rawConfig) {
     FCITX_INFO() << "[voice-input] setSubConfig: path=" << path;
-    if (path == "asr/openai") {
-        openaiConfig_.load(rawConfig, true);
-        safeSaveAsIni(openaiConfig_, "conf/voiceinput-openai.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-openai.conf");
-        FCITX_INFO() << "[voice-input] Saved openai sub-config";
-    } else if (path == "asr/volcengine") {
-        volcengineConfig_.load(rawConfig, true);
-        safeSaveAsIni(volcengineConfig_, "conf/voiceinput-volcengine.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-volcengine.conf");
-        FCITX_INFO() << "[voice-input] Saved volcengine sub-config";
-    } else if (path == "asr/mistral") {
-        mistralConfig_.load(rawConfig, true);
-        safeSaveAsIni(mistralConfig_, "conf/voiceinput-mistral.conf");
-        RestrictConfigFilePermissions("conf/voiceinput-mistral.conf");
-        FCITX_INFO() << "[voice-input] Saved mistral sub-config";
+
+    // 模型管理器的“模型已变化”通知：这些路径不是可保存配置，
+    // 只按需重载对应后端，绝不写 INI。
+    if (path == "model/online" || path == "model/offline") {
+        const std::string backend =
+            (path == "model/online") ? "sherpa_onnx" : "sherpa_offline";
+        if (initialized_ && *config_.activeBackend == backend) {
+            ReloadAsrBackend("model-notification");
+        } else {
+            FCITX_INFO() << "[voice-input] model notification ignored: path="
+                         << path << " active=" << *config_.activeBackend;
+        }
+        return;
+    }
+    // 只读状态镜像：忽略写入，不产生任何副作用。
+    if (path == "model/status/online" || path == "model/status/offline") {
+        FCITX_INFO() << "[voice-input] status config is read-only: path=" << path;
+        return;
     }
 
-    if (initialized_) {
-        ReloadActiveAsrClient();
+    const AsrBackendDescriptor* backend = FindAsrBackendByConfigPath(path);
+    if (!backend) {
+        FCITX_WARN() << "[voice-input] setSubConfig: unknown path=" << path;
+        return;
+    }
+    Configuration* subConfig = SubConfigForSlot(backend->configSlot);
+    if (!subConfig) {
+        FCITX_WARN() << "[voice-input] setSubConfig: unknown path=" << path;
+        return;
+    }
+    subConfig->load(rawConfig, true);
+    safeSaveAsIni(*subConfig, backend->iniFile);
+    RestrictConfigFilePermissions(backend->iniFile);
+    FCITX_INFO() << "[voice-input] Saved " << backend->name << " sub-config";
+
+    if (!initialized_) return;
+    // LLM 后处理配置位于 asr/openai 子配置但跨所有 ASR 后端生效，
+    // 保存 asr/openai 时始终热更新 LLM 客户端（不依赖当前活跃 ASR 后端）。
+    if (backend->configSlot == AsrConfigSlot::Openai) {
+        ReloadLlmClient();
+    }
+    // 非活跃后端的配置变化不重建引擎（避免为无关改动加载本地模型）。
+    if (*config_.activeBackend == backend->name) {
+        ReloadAsrBackend("sub-config");
+    } else {
+        FCITX_INFO() << "[voice-input] sub-config saved without reload: path="
+                     << path << " active=" << *config_.activeBackend;
     }
 }
 
 void VoiceInputEngine::activate(const InputMethodEntry& entry,
                                 InputContextEvent& event) {
+    const auto start = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=engine.activate event=begin";
     FCITX_UNUSED(entry);
     FCITX_UNUSED(event);
     InitializeIfNeeded();
+    const auto initDone = Clock::now();
     activeIc_ = event.inputContext()->watch();
     captureOwnerIc_ = event.inputContext()->watch();
     pendingPreeditText_.clear();
@@ -190,30 +285,41 @@ void VoiceInputEngine::activate(const InputMethodEntry& entry,
     pipeline_->SetGeneration(generation);
 
     bool wasRunning = pipeline_->IsRunning();
-    bool isPTT = (config_.voiceInputMode.value() == "ptt");
-
-    // PTT 模式在此先把 VAD/ASR 线程拉起来但不采集，按下热键时只需开采集，
-    // 避免现场等待线程创建与音频设备打开（表现为「按下后要等一会儿才响应」）
+    const bool isPTT = (config_.voiceInputMode.value() == "ptt");
     bool ready = true;
+    const auto pipelineStart = Clock::now();
     if (!wasRunning) {
+        // PTT 模式：先把 VAD/ASR 线程拉起来但不采集，按下热键时只需开采集
         ready = isPTT ? pipeline_->Prepare() : pipeline_->Start();
     }
+    const auto pipelineDone = Clock::now();
 
     FCITX_INFO() << "[voice-input] Activate: gen=" << generation
-                 << " wasRunning=" << wasRunning
-                 << " ptt=" << isPTT
+                 << " wasRunning=" << wasRunning << " ptt=" << isPTT
                  << " ready=" << ready
                  << " ic=" << (activeIc_.get() != nullptr);
 
     statusText_.clear();
-    // 引擎/采集未就绪时必须如实告知，否则按热键毫无反应且界面仍显示就绪
     if (!ready) {
-        SetStatus(_("语音识别未配置"));
+        // 引擎/采集未就绪时必须如实告知，否则按热键毫无反应且界面仍显示就绪
+        if (asrPreparer_->IsPreparing()) {
+            SetStatus(_("本地模型加载中..."));
+        } else {
+            SetStatus(_("语音识别未配置"));
+        }
     } else if (isPTT) {
         SetStatus(_("按住热键说话"));
+    } else if (pipeline_->IsRunning()) {
+        SetStatus(ReadyStatusText());
+    } else if (asrPreparer_->IsPreparing()) {
+        // 本地模型仍在后台准备：此处不是失败，完成时会自动启动 pipeline。
+        SetStatus(_("本地模型加载中..."));
     } else {
-        SetStatus(_("语音输入就绪"));
+        SetStatus(AsrFailedStatusText());
     }
+    FCITX_DEBUG() << "[voice-input:timing] stage=engine.activate event=end init_ms="
+                  << Milliseconds(start, initDone) << " pipeline_ms=" << Milliseconds(pipelineStart, pipelineDone)
+                  << " total_ms=" << Milliseconds(start);
 }
 
 void VoiceInputEngine::deactivate(const InputMethodEntry& entry,
@@ -224,6 +330,8 @@ void VoiceInputEngine::deactivate(const InputMethodEntry& entry,
 }
 
 void VoiceInputEngine::DeactivateContext(bool keepCapture) {
+    const auto start = Clock::now();
+    FCITX_DEBUG() << "[voice-input:timing] stage=engine.deactivate event=begin keep_capture=" << keepCapture;
     uint64_t generation = activeGeneration_.fetch_add(1) + 1;
     sessionGeneration_.store(0);
 
@@ -236,6 +344,7 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
     recording_.store(false);
     ClearUI();
     activeIc_.unwatch();
+    const auto uiDone = Clock::now();
 
     if (keepCapture) {
         pipeline_->Pause();
@@ -243,6 +352,9 @@ void VoiceInputEngine::DeactivateContext(bool keepCapture) {
         pipeline_->Stop();
         captureOwnerIc_.unwatch();
     }
+    FCITX_DEBUG() << "[voice-input:timing] stage=engine.deactivate event=end keep_capture="
+                  << keepCapture << " ui_ms=" << Milliseconds(start, uiDone)
+                  << " pipeline_ms=" << Milliseconds(uiDone) << " total_ms=" << Milliseconds(start);
 }
 
 std::vector<InputMethodEntry> VoiceInputEngine::listInputMethods() {
@@ -256,15 +368,12 @@ std::vector<InputMethodEntry> VoiceInputEngine::listInputMethods() {
 void VoiceInputEngine::keyEvent(const InputMethodEntry& entry,
                                 KeyEvent& keyEvent) {
     FCITX_UNUSED(entry);
-
     // Commit pending preedit on any key press
     auto* ic = activeIc_.get();
     if (!pendingPreeditText_.empty() && ic && ic == keyEvent.inputContext() &&
         !keyEvent.isRelease()) {
-        ic->commitString(pendingPreeditText_);
-        ic->inputPanel().reset();
-        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-        SetStatus(_("语音输入就绪"));
+        CommitText(ic, pendingPreeditText_);
+        SetStatus(ReadyStatusText());
         pendingPreeditText_.clear();
         pendingPreeditUtteranceId_ = 0;
         FCITX_DEBUG() << "[voice-input] Preedit committed on keyEvent";
@@ -286,8 +395,7 @@ void VoiceInputEngine::keyEvent(const InputMethodEntry& entry,
 
     if (keyEvent.isRelease()) {
         // 匹配松开事件时要看符号，不能看 key code：修饰键的 code 由前端提供，
-        // 按下与松开的 code 未必一致（部分前端给 0），用 code 比较会漏掉松开，
-        // 表现就是「松开后仍显示录音中」。
+        // 按下与松开的 code 未必一致（部分前端给 0），用 code 比较会漏掉松开。
         bool isHeld = false;
         for (const auto& k : hotkeys) {
             if (keyEvent.rawKey().isReleaseOfModifier(k) ||
@@ -316,14 +424,12 @@ void VoiceInputEngine::keyEvent(const InputMethodEntry& entry,
             SetStatus(_("识别中..."));
             FCITX_INFO() << "[voice-input] PTT released";
         }
-    } else if (!keyEvent.isRelease()) {
+    } else {
         // 取消尚未触发的延迟停止，使快速连按不会打断本次录音
         if (pttDelayedStopEvent_) {
             pttDelayedStopEvent_.reset();
         }
         if (!pttActive_) {
-            // Start() 在流水线仍运行时走「恢复采集」分支，不会重建线程；
-            // 若上次松开后已延迟停止过，则此处会完整重启
             if (!pipeline_->Start()) {
                 // 未配置 ASR 引擎或采集打不开：不要谎报「录音中」
                 SetStatus(_("语音识别未配置"));
@@ -373,10 +479,10 @@ void VoiceInputEngine::ClearUI() {
     statusText_.clear();
     if (auto* ic = activeIc_.get()) {
         if (!pendingPreeditText_.empty()) {
-            ic->commitString(pendingPreeditText_);
+            CommitText(ic, pendingPreeditText_);
+        } else {
+            ResetInputPanel(ic);
         }
-        ic->inputPanel().reset();
-        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
     }
     pendingPreeditText_.clear();
@@ -392,144 +498,6 @@ std::string VoiceInputEngine::subModeLabelImpl(const InputMethodEntry& entry,
     return {};
 }
 
-std::unique_ptr<AsrEngine> VoiceInputEngine::CreateAsrEngine() {
-    auto backend = *config_.activeBackend;
-    FCITX_INFO() << "[voice-input] CreateAsrEngine: backend=" << backend;
-    auto asrConfig = AsrEngine::Config{};
-    std::unique_ptr<AsrEngine> asr;
-
-    if (backend == "volcengine") {
-        asrConfig.apiEndpoint = *volcengineConfig_.endpoint;
-        if (EndpointUsesPlaintext(asrConfig.apiEndpoint)) {
-            FCITX_WARN() << "[voice-input] Volcengine endpoint is not TLS, "
-                         << "API credentials will be sent in plaintext: "
-                         << asrConfig.apiEndpoint;
-        }
-        asrConfig.apiKey = *volcengineConfig_.apiKey;
-        asrConfig.authMode = *volcengineConfig_.authMode;
-        asrConfig.appKey = *volcengineConfig_.appKey;
-        asrConfig.accessKey = *volcengineConfig_.accessKey;
-        asrConfig.resourceId = *volcengineConfig_.resourceId;
-        asrConfig.modelName = "bigmodel";
-        asrConfig.chunkMs = *volcengineConfig_.chunkMs;
-        asrConfig.enableItN = *volcengineConfig_.enableITN;
-        asrConfig.enablePunc = *volcengineConfig_.enablePunc;
-        asrConfig.enableDdc = *volcengineConfig_.enableDDC;
-        asrConfig.enableNonstream = *volcengineConfig_.enableNonstream;
-        asrConfig.endWindowMs = *volcengineConfig_.endWindowMs;
-        FCITX_INFO() << "[voice-input] Volcengine config: endpoint="
-                     << asrConfig.apiEndpoint
-                     << " apiKey=" << (asrConfig.apiKey.empty() ? "(empty)" : "***");
-        asr = std::make_unique<VolcengineAsrEngine>();
-    } else if (backend == "mistral") {
-        asrConfig.apiEndpoint = *mistralConfig_.baseUrl;
-        if (EndpointUsesPlaintext(asrConfig.apiEndpoint)) {
-            FCITX_WARN() << "[voice-input] Mistral endpoint is not TLS, "
-                         << "API credentials will be sent in plaintext: "
-                         << asrConfig.apiEndpoint;
-        }
-        asrConfig.apiKey = *mistralConfig_.apiKey;
-        asrConfig.modelName = *mistralConfig_.model;
-        asrConfig.commitIntervalMs = *mistralConfig_.commitIntervalMs;
-        asrConfig.targetStreamingDelayMs = *mistralConfig_.targetStreamingDelayMs;
-        FCITX_INFO() << "[voice-input] Mistral config: endpoint="
-                     << asrConfig.apiEndpoint
-                     << " model=" << asrConfig.modelName
-                     << " delay=" << asrConfig.targetStreamingDelayMs;
-        asr = std::make_unique<MistralAsrEngine>();
-    } else {
-        asrConfig.apiEndpoint = *openaiConfig_.baseUrl;
-        if (EndpointUsesPlaintext(asrConfig.apiEndpoint)) {
-            FCITX_WARN() << "[voice-input] OpenAI endpoint is not TLS, "
-                         << "API credentials will be sent in plaintext: "
-                         << asrConfig.apiEndpoint;
-        }
-        asrConfig.apiKey = *openaiConfig_.apiKey;
-        asrConfig.modelName = *openaiConfig_.model;
-        asrConfig.apiMode = *openaiConfig_.apiMode;
-        asrConfig.enableItn = *openaiConfig_.enableItn;
-        asrConfig.commitIntervalMs = *openaiConfig_.commitIntervalMs;
-        auto language = *openaiConfig_.language;
-        if (language == "auto") {
-            language.clear();
-        }
-        asrConfig.language = language;
-
-        if (backend == "mimo") {
-            // MiMo runs on the OpenAI-compatible engine with api-key auth
-            // and chat format; normalize its defaults here.
-            if (asrConfig.apiEndpoint.empty()
-                || asrConfig.apiEndpoint == "https://api.openai.com/v1") {
-                asrConfig.apiEndpoint = "https://api.xiaomimimo.com/v1";
-            }
-            if (asrConfig.modelName.empty() || asrConfig.modelName == "whisper-1") {
-                asrConfig.modelName = "mimo-v2.5-asr";
-                openaiConfig_.model.setValue(asrConfig.modelName);
-            }
-            if (asrConfig.language.empty()) {
-                asrConfig.language = "auto";
-            }
-            asrConfig.apiMode = "chat";
-            asrConfig.authScheme = "api-key";
-        }
-
-        FCITX_INFO() << "[voice-input] OpenAI config: endpoint="
-                     << asrConfig.apiEndpoint
-                     << " model=" << asrConfig.modelName
-                     << " apiMode=" << asrConfig.apiMode
-                     << " enableItn=" << asrConfig.enableItn;
-        if (asrConfig.apiMode == "realtime") {
-            asr = std::make_unique<RealtimeAsrEngine>();
-        } else {
-            asr = std::make_unique<OpenaiAsrEngine>();
-        }
-    }
-
-    if (asr->Init(asrConfig)) {
-        FCITX_INFO() << "[voice-input] ASR init OK: " << asr->Name();
-        return asr;
-    }
-
-    FCITX_WARN() << "[voice-input] ASR init failed: " << backend;
-    return nullptr;
-}
-
-void VoiceInputEngine::ReloadActiveAsrClient() {
-    auto asr = CreateAsrEngine();
-    if (asr) {
-        pipeline_->SetAsrEngine(std::move(asr));
-        FCITX_INFO() << "[voice-input] ASR client replaced";
-    } else {
-        FCITX_WARN() << "[voice-input] ASR client NOT replaced (init failed)";
-        SetStatus(_("语音识别未配置"));
-    }
-    ReloadLLMClient();
-}
-
-void VoiceInputEngine::ReloadLLMClient() {
-    bool llmEnabled = openaiConfig_.llmEnabled.value();
-    std::string llmModel = openaiConfig_.llmModel.value();
-    pipeline_->SetLLMStream(openaiConfig_.llmStream.value());
-    if (!llmEnabled || llmModel.empty()) {
-        pipeline_->SetLLMClient(nullptr);
-        return;
-    }
-    auto llmConfig = LLMClient::Config{};
-    llmConfig.endpoint = *openaiConfig_.baseUrl;
-    llmConfig.apiKey = *openaiConfig_.apiKey;
-    llmConfig.model = llmModel;
-    llmConfig.systemPrompt = *openaiConfig_.llmSystemPrompt;
-    if (*config_.activeBackend == "mimo") {
-        if (llmConfig.endpoint.empty()
-            || llmConfig.endpoint == "https://api.openai.com/v1") {
-            llmConfig.endpoint = "https://api.xiaomimimo.com/v1";
-        }
-    }
-
-    auto llm = std::make_unique<LLMClient>(std::move(llmConfig));
-    pipeline_->SetLLMClient(std::move(llm));
-    FCITX_INFO() << "[voice-input] LLM post-processing enabled: model=" << llmModel;
-}
 
 void VoiceInputEngine::InitializeIfNeeded() {
     if (initialized_) return;
@@ -550,7 +518,7 @@ void VoiceInputEngine::InitializeIfNeeded() {
 
     // Persistent level timer, created once on the main thread. All state it
     // reads (recording_, audioLevel_) is atomic, so it never races with the
-    // VAD worker; the old per-session create/reset crossed threads.
+    // VAD worker.
     levelTimer_ = instance_->eventLoop().addTimeEvent(
         CLOCK_MONOTONIC, 0, 200000,
         [this](EventSourceTime*, uint64_t) {
@@ -565,7 +533,30 @@ void VoiceInputEngine::InitializeIfNeeded() {
 
     pipeline_->Init(config_);
 
-    ReloadActiveAsrClient();
+    ReloadAsrBackend("init");
+    ReloadLlmClient();
+}
+
+void VoiceInputEngine::ReloadLlmClient() {
+    const bool llmActive = IsLlmPostProcessingEnabled(openaiConfig_);
+    const std::string llmModel = openaiConfig_.llmModel.value();
+    const bool llmStream = openaiConfig_.llmStream.value();
+    pipeline_->SetLLMStream(llmStream);
+    if (llmActive) {
+        auto llmConfig = LLMClient::Config{};
+        llmConfig.endpoint = *openaiConfig_.baseUrl;
+        llmConfig.apiKey = *openaiConfig_.apiKey;
+        llmConfig.model = llmModel;
+        llmConfig.systemPrompt = *openaiConfig_.llmSystemPrompt;
+
+        auto llm = std::make_unique<LLMClient>(std::move(llmConfig));
+        pipeline_->SetLLMClient(std::move(llm));
+        FCITX_INFO() << "[voice-input] LLM post-processing enabled: "
+                     << "model=" << llmModel << " stream=" << llmStream;
+    } else {
+        pipeline_->SetLLMClient(nullptr);
+        FCITX_INFO() << "[voice-input] LLM post-processing disabled";
+    }
 }
 
 } // namespace fcitx

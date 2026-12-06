@@ -1,0 +1,75 @@
+name: build-matrix
+
+# 2 基线通用包矩阵 + 硬化加载校验，由 ci.yml 与 release.yml 以 workflow_call 复用。
+# Debian 12 构建通用 DEB（同时承担链接校验与单元测试），openSUSE Tumbleweed 构建通用 RPM。
+# 不在此声明 permissions：由调用方工作流的顶层 permissions 继承
+# （ci: contents: read；release: contents: write）。artifact 上传/同 run 下载
+# 使用运行时 token，不需要额外权限。
+on:
+  workflow_call:
+    inputs:
+      artifact_retention_days:
+        description: Retention (days) for uploaded package artifacts
+        required: false
+        type: number
+        default: 1
+
+jobs:
+  build:
+    name: build (${{ matrix.package }})
+    runs-on: ubuntu-latest
+    container: ${{ matrix.container }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: debian-12
+            package: DEB
+            container: debian:12
+            onnx: download
+            cpack: DEB
+            run_verify: "true"
+            build_tests: "true"
+            git_cmd: apt-get update -qq && apt-get install -y -qq git
+          - name: opensuse-tumbleweed
+            package: RPM
+            container: opensuse/tumbleweed
+            onnx: download
+            cpack: RPM
+            run_verify: "false"
+            build_tests: "false"
+            git_cmd: |
+              if ! zypper --non-interactive --gpg-auto-import-keys refresh; then
+                sed -i -e 's|http://download.opensuse.org|https://mirrors.ustc.edu.cn/opensuse|g' \
+                       -e 's|https://download.opensuse.org|https://mirrors.ustc.edu.cn/opensuse|g' \
+                       /etc/zypp/repos.d/*.repo
+                zypper --non-interactive --gpg-auto-import-keys refresh
+              fi
+              zypper --non-interactive install -y git
+    steps:
+      # 最小容器镜像不带 git，checkout 需要；同时为 actions/checkout 的
+      # submodules 支持提供 git（REST 回退不支持 submodules）
+      - name: Install git (container bootstrap)
+        shell: bash
+        run: ${{ matrix.git_cmd }}
+
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+
+      - uses: ./.github/actions/build
+        with:
+          distro: ${{ matrix.name }}
+          onnx_strategy: ${{ matrix.onnx }}
+          cpack_generator: ${{ matrix.cpack }}
+          run_verify: ${{ matrix.run_verify }}
+          build_tests: ${{ matrix.build_tests }}
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: package-${{ matrix.package }}
+          path: |
+            *.deb
+            *.rpm
+          if-no-files-found: error
+          retention-days: ${{ inputs.artifact_retention_days }}

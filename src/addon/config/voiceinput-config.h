@@ -1,5 +1,6 @@
 #pragma once
 
+#include <cstddef>
 #include <string>
 #include <utility>
 
@@ -8,37 +9,18 @@
 #include <fcitx-utils/i18n.h>
 #include <fcitx-utils/key.h>
 
+#include "../backend_registry.h"
+
 namespace fcitx {
 
-struct AsrBackendAnnotation : public EnumAnnotation {
-    void dumpDescription(RawConfig &config) const {
-        EnumAnnotation::dumpDescription(config);
-        // 标签格式统一为「协议/模式（典型提供商）」：只写提供商容易让用户
-        // 误以为 MiMo 是独立协议、或以为 openai 后端只支持 OpenAI。
-        config.setValueByPath("Enum/0", "openai");
-        config.setValueByPath("EnumI18n/0",
-            _("OpenAI-compatible API (OpenAI, Groq, etc.)"));
-        config.setValueByPath("SubConfigPath/0",
-            "fcitx://config/addon/voiceinput/asr/openai");
+class ModelManagerOption : public ExternalOption {
+public:
+    using ExternalOption::ExternalOption;
+    void setHidden(bool hidden) { hidden_ = hidden; }
+    bool skipDescription() const override { return hidden_; }
 
-        config.setValueByPath("Enum/1", "volcengine");
-        config.setValueByPath("EnumI18n/1",
-            _("WebSocket streaming (Volcengine Doubao)"));
-        config.setValueByPath("SubConfigPath/1",
-            "fcitx://config/addon/voiceinput/asr/volcengine");
-
-        // MiMo runs on the OpenAI-compatible engine (chat format, api-key auth)
-        config.setValueByPath("Enum/2", "mimo");
-        config.setValueByPath("EnumI18n/2",
-            _("Chat Completions format (Xiaomi MiMo)"));
-        config.setValueByPath("SubConfigPath/2",
-            "fcitx://config/addon/voiceinput/asr/openai");
-
-        config.setValueByPath("Enum/3", "mistral");
-        config.setValueByPath("EnumI18n/3", _("Mistral Realtime"));
-        config.setValueByPath("SubConfigPath/3",
-            "fcitx://config/addon/voiceinput/asr/mistral");
-    }
+private:
+    bool hidden_ = false;
 };
 
 struct VoiceInputModeAnnotation : public EnumAnnotation {
@@ -48,6 +30,22 @@ struct VoiceInputModeAnnotation : public EnumAnnotation {
         config.setValueByPath("EnumI18n/0", _("VAD Auto-segment (hands-free)"));
         config.setValueByPath("Enum/1", "ptt");
         config.setValueByPath("EnumI18n/1", _("Hold hotkey to record (PTT)"));
+    }
+};
+
+struct AsrBackendAnnotation : public EnumAnnotation {
+    void dumpDescription(RawConfig &config) const {
+        EnumAnnotation::dumpDescription(config);
+        // 枚举顺序由注册表决定，索引必须与 kAsrBackends 一致。
+        std::size_t index = 0;
+        for (const auto& backend : kAsrBackends) {
+            const std::string prefix = std::to_string(index);
+            config.setValueByPath("Enum/" + prefix, backend.name);
+            config.setValueByPath("EnumI18n/" + prefix, backend.i18nLabel());
+            config.setValueByPath("SubConfigPath/" + prefix,
+                                  AsrSubConfigUri(backend));
+            ++index;
+        }
     }
 };
 
@@ -77,14 +75,11 @@ struct ApiModeAnnotation : public EnumAnnotation {
     void dumpDescription(RawConfig &config) const {
         EnumAnnotation::dumpDescription(config);
         config.setValueByPath("Enum/0", "whisper");
-        config.setValueByPath("EnumI18n/0",
-            _("HTTP multipart /audio/transcriptions (Whisper API)"));
+        config.setValueByPath("EnumI18n/0", _("Standard Whisper API"));
         config.setValueByPath("Enum/1", "chat");
-        config.setValueByPath("EnumI18n/1",
-            _("HTTP JSON /chat/completions (DashScope, MiMo)"));
+        config.setValueByPath("EnumI18n/1", _("Chat Completions"));
         config.setValueByPath("Enum/2", "realtime");
-        config.setValueByPath("EnumI18n/2",
-            _("WebSocket streaming (OpenAI GPT Realtime)"));
+        config.setValueByPath("EnumI18n/2", _("GPT Realtime (Streaming)"));
     }
 };
 
@@ -130,6 +125,18 @@ FCITX_CONFIGURATION(OpenAIAsrConfig,
     Option<int, IntConstrain> commitIntervalMs{
         this, "CommitIntervalMs", _("实时提交间隔 (毫秒)"), 5000,
         IntConstrain(1000, 30000)};
+);
+
+FCITX_CONFIGURATION(DeepseekAsrConfig,
+    Option<std::string> baseUrl{
+        this, "BaseUrl", _("接口地址"),
+        "https://api.deepseek.com/v1"};
+
+    Option<std::string> apiKey{
+        this, "ApiKey", _("API 密钥"), ""};
+
+    Option<bool> autoCommit{
+        this, "AutoCommit", _("无 LLM 时自动上屏"), true};
 );
 
 FCITX_CONFIGURATION(MistralAsrConfig,
@@ -195,6 +202,46 @@ FCITX_CONFIGURATION(VolcengineAsrConfig,
     Option<int, IntConstrain> endWindowMs{
         this, "EndWindowMs", _("判停窗口 (毫秒)"), 800,
         IntConstrain(200, 3000)};
+);
+
+FCITX_CONFIGURATION(SherpaOnnxAsrConfig,
+    ModelManagerOption modelManager{
+        this, "ModelManager", _("管理本地模型"),
+        "fcitx://config/addon/voiceinput/model/online"};
+
+    Option<int, IntConstrain> numThreads{
+        this, "NumThreads", _("CPU 推理线程数"), 2,
+        IntConstrain(1, 16)};
+
+    Option<std::string> hotwordsFile{
+        this, "HotwordsFile", _("热词文件路径 (可选)"), ""};
+
+    Option<int, IntConstrain> hotwordsScore{
+        this, "HotwordsScore", _("热词提权加分 (分值 1~10)"), 2,
+        IntConstrain(1, 10)};
+
+    Option<bool> autoCommit{
+        this, "AutoCommit", _("无 LLM 时自动上屏"), true};
+);
+
+FCITX_CONFIGURATION(SherpaOfflineAsrConfig,
+    ModelManagerOption modelManager{
+        this, "ModelManager", _("管理本地模型"),
+        "fcitx://config/addon/voiceinput/model/offline"};
+
+    Option<int, IntConstrain> numThreads{
+        this, "NumThreads", _("CPU 推理线程数"), 2,
+        IntConstrain(1, 16)};
+
+    Option<std::string> hotwordsFile{
+        this, "HotwordsFile", _("热词文件路径 (可选)"), ""};
+
+    Option<int, IntConstrain> hotwordsScore{
+        this, "HotwordsScore", _("热词提权加分 (分值 1~10)"), 2,
+        IntConstrain(1, 10)};
+
+    Option<bool> autoCommit{
+        this, "AutoCommit", _("无 LLM 时自动上屏"), true};
 );
 
 FCITX_CONFIGURATION(VoiceInputConfig,

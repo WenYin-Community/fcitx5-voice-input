@@ -8,6 +8,27 @@
 
 namespace fcitx {
 
+const char* ReadyStatusText() { return _("语音输入就绪"); }
+
+const char* AsrFailedStatusText() { return _("语音识别失败"); }
+
+// 结果/按键路径共用的输入面板序列：只操作 InputPanel，
+// 状态栏文案与 pending 转写状态仍由各调用点维护。
+void VoiceInputEngine::ShowPreedit(InputContext* ic, const std::string& text) {
+    ic->inputPanel().setPreedit(Text(text));
+    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+}
+
+void VoiceInputEngine::CommitText(InputContext* ic, const std::string& text) {
+    ic->commitString(text);
+    ResetInputPanel(ic);
+}
+
+void VoiceInputEngine::ResetInputPanel(InputContext* ic) {
+    ic->inputPanel().reset();
+    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+}
+
 void VoiceInputEngine::OnVadStatus(bool speaking) {
     uint64_t generation = sessionGeneration_.load();
     // The worker may post only value data. watch()/get() are not thread-safe
@@ -27,7 +48,7 @@ void VoiceInputEngine::OnVadStatus(bool speaking) {
             // 松手后仍可能有一次 End 回调；此时应保持「识别中…」，
             // 否则状态会先跳到就绪再被结果刷新，看起来像识别没发生
             if (!awaitingResult_) {
-                SetStatus(_("语音输入就绪"));
+                SetStatus(ReadyStatusText());
             }
         }
     });
@@ -57,9 +78,8 @@ void VoiceInputEngine::PollResults() {
             if (result.isError) {
                 FCITX_WARN() << "[voice-input] PollResult: ASR error uid="
                              << result.utteranceId;
-                ic->inputPanel().reset();
-                ic->updateUserInterface(UserInterfaceComponent::InputPanel);
-                std::string msg = _("语音识别失败");
+                ResetInputPanel(ic);
+                std::string msg = AsrFailedStatusText();
                 if (!result.errorText.empty()) {
                     std::string detail = result.errorText;
                     if (detail.size() > 60) detail = detail.substr(0, 60) + "...";
@@ -73,8 +93,7 @@ void VoiceInputEngine::PollResults() {
                 if (result.isPartial) {
                     // Streaming partial: update preedit in-place
                     if (result.utteranceId == pendingPreeditUtteranceId_) {
-                        ic->inputPanel().setPreedit(Text(result.text));
-                        ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+                        ShowPreedit(ic, result.text);
                         statusText_ = result.text;
                         ic->updateUserInterface(UserInterfaceComponent::StatusArea);
                     }
@@ -82,11 +101,9 @@ void VoiceInputEngine::PollResults() {
                     FCITX_DEBUG() << "[voice-input] LLM commit: uid="
                                   << result.utteranceId
                                   << " len=" << result.text.size();
-                    ic->commitString(result.text);
-                    ic->inputPanel().reset();
-                    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+                    CommitText(ic, result.text);
                     awaitingResult_ = false;
-                    SetStatus(_("语音输入就绪"));
+                    SetStatus(ReadyStatusText());
                     pendingPreeditText_.clear();
                     pendingPreeditUtteranceId_ = 0;
                 } else {
@@ -95,15 +112,16 @@ void VoiceInputEngine::PollResults() {
                                   << " pendingUid=" << pendingPreeditUtteranceId_;
                 }
             } else {
-                bool llmActive = openaiConfig_.llmEnabled.value()
-                              && !openaiConfig_.llmModel.value().empty();
+                const bool llmActive =
+                    IsLlmPostProcessingEnabled(openaiConfig_);
+                const bool autoCommit =
+                    AutoCommitForBackend(*config_.activeBackend);
                 FCITX_DEBUG() << "[voice-input] Preedit: uid=" << result.utteranceId
                              << " len=" << result.text.size()
                              << " llmActive=" << llmActive;
 
                 if (result.isPartial) {
-                    ic->inputPanel().setPreedit(Text(result.text));
-                    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+                    ShowPreedit(ic, result.text);
                     statusText_ = result.text;
                     ic->updateUserInterface(UserInterfaceComponent::StatusArea);
                     continue;
@@ -117,18 +135,15 @@ void VoiceInputEngine::PollResults() {
                     ic->updateUserInterface(UserInterfaceComponent::StatusArea);
                     pendingPreeditText_ = result.text;
                     pendingPreeditUtteranceId_ = result.utteranceId;
-                } else if (openaiConfig_.autoCommit.value()) {
-                    ic->commitString(result.text);
-                    ic->inputPanel().reset();
-                    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
+                } else if (autoCommit) {
+                    CommitText(ic, result.text);
                     awaitingResult_ = false;
-                    SetStatus(_("语音输入就绪"));
+                    SetStatus(ReadyStatusText());
                     pendingPreeditText_.clear();
                     pendingPreeditUtteranceId_ = 0;
                 } else {
-                    ic->inputPanel().setPreedit(Text(result.text));
+                    ShowPreedit(ic, result.text);
                     statusText_ = result.text;
-                    ic->updateUserInterface(UserInterfaceComponent::InputPanel);
                     ic->updateUserInterface(UserInterfaceComponent::StatusArea);
                     pendingPreeditText_ = result.text;
                     pendingPreeditUtteranceId_ = result.utteranceId;

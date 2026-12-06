@@ -6,7 +6,7 @@
   <a href="https://github.com/WenYin-Community/fcitx5-voice-input/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/WenYin-Community/fcitx5-voice-input/ci.yml?branch=main&logo=github&label=build" alt="Build"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-LGPL%20v3-blue.svg" alt="License"></a>
   <img src="https://img.shields.io/badge/platform-Linux-important" alt="Platform">
-  <img src="https://img.shields.io/badge/fcitx5-%3E%3D5.1.19-blueviolet" alt="Fcitx5">
+  <img src="https://img.shields.io/badge/fcitx5-%3E%3D5.0.21-blueviolet" alt="Fcitx5">
   <img src="https://img.shields.io/badge/C%2B%2B-20-00599C?logo=cplusplus" alt="C++20">
 </p>
 
@@ -16,22 +16,34 @@
 
 </div>
 
-**fcitx5-voice-input** 是一个 Fcitx5 语音输入插件。通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 检测人声分段，通过 OpenAI 兼容 API、火山引擎豆包流式语音或 Mistral Realtime 流式实时转录进行识别。
+**fcitx5-voice-input** 是一个 Linux 上的 Fcitx5 语音输入插件：通过 PulseAudio（或 PipeWire fallback）捕获音频，使用 Silero ONNX VAD 自动分段，并支持云端或完全本地的 ASR 后端进行识别，无需手动按键。
+
+## 文档
+
+📖 **完整文档：** <https://devcxl.github.io/fcitx5-voice-input/>
+
+- [入门指南](https://devcxl.github.io/fcitx5-voice-input/guide/getting-started.html)——安装、添加输入法、首次听写
+- [安装指南](https://devcxl.github.io/fcitx5-voice-input/guide/installation.html)——AUR、预编译 DEB/RPM、源码编译
+- [配置指南](https://devcxl.github.io/fcitx5-voice-input/guide/configuration.html)与 [ASR 后端配置](https://devcxl.github.io/fcitx5-voice-input/guide/providers/openai.html)——参数说明、API Key、各后端用法
+- [常见问题与排查](https://devcxl.github.io/fcitx5-voice-input/guide/troubleshooting.html)
+- [系统架构](https://devcxl.github.io/fcitx5-voice-input/architecture/)、[开发指南](https://devcxl.github.io/fcitx5-voice-input/development/guide.html)、[路线图](https://devcxl.github.io/fcitx5-voice-input/roadmap.html)
 
 ## 功能
 
-- 中文语音输入（OpenAI Whisper API / 兼容服务、火山引擎豆包流式语音、Mistral Realtime 流式实时转录，或小米 MiMo ASR）
+- 中文语音输入（OpenAI 兼容 API whisper/chat/realtime、DeepSeek ASR、火山引擎豆包流式、Mistral Realtime，或本地 sherpa-onnx 流式 / X-ASR 非流式）
+- 小米 MiMo ASR（OpenAI 兼容 chat 模式）
 - Silero ONNX VAD 自动分段录音（免按键）
 - 可选按住说话（PTT）模式：按住热键录音，松开上屏
-- 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime 后端支持）
+- 说话过程中实时显示识别中间结果（火山引擎 / Mistral Realtime / OpenAI Realtime / 本地 sherpa-onnx 流式）
 - 录音时状态栏显示音量电平条
-- 队列管道架构：音频采集 → VAD 分段 → ASR 识别 → EventDispatcher 上屏
-- 通过 `fcitx5-configtool` 图形化配置
-- 窗口快速切换自动延迟停止，防止误停
+- 完全本地运行：sherpa-onnx 后端音频不出本机，可离线使用，模型经可信清单与 SHA-256 校验
+- 焦点感知：切换窗口时暂停识别但保留录音流，回来即恢复- 通过 `fcitx5-configtool` 图形化配置
 
 ## 使用
-
-### 1. 安装
+1. **安装**——使用 [AUR 包](https://aur.archlinux.org/packages/fcitx5-voice-input)、从 [Releases](https://github.com/devcxl/fcitx5-voice-input/releases) 下载预编译 DEB/RPM，或[从源码编译](https://devcxl.github.io/fcitx5-voice-input/guide/installation.html)。
+2. **添加输入法**——打开 `fcitx5-configtool`，找到 **Voice Input** 并添加到输入法列表。
+3. **选择后端**——打开 **VoiceInput** 插件设置，选择 ASR 后端；详见[配置指南](https://devcxl.github.io/fcitx5-voice-input/guide/configuration.html)。
+4. **开始听写**——切换到 Voice Input 并说话。VAD 自动分段，短暂静音后最终文本自动上屏。
 
 #### DEB / RPM 安装包
 
@@ -89,9 +101,10 @@ makepkg -si
 | `最短语音时长 (毫秒)` (`MinSpeechMs`) | 短于此长度的语音段直接丢弃，100–10000 | `300` |
 | `最长语音时长 (毫秒)` (`MaxSpeechMs`) | 超过此长度强制分段，1000–60000 | `30000` |
 
-`当前 ASR 后端` 可选值：`OpenAI 兼容 API（OpenAI、Groq 等）`、
-`WebSocket 流式（火山引擎豆包）`、`Chat Completions 格式（小米 MiMo）`、
-`Mistral Realtime`。
+`当前 ASR 后端` 可选值：`OpenAI Compatible`、`Volcengine Doubao`、
+`Mistral Realtime`、`Sherpa-ONNX (Local Streaming)`、
+`Sherpa-ONNX X-ASR (Local Non-streaming)`、`DeepSeek ASR`、
+`Chat Completions format (Xiaomi MiMo)`。
 
 在 `当前 ASR 后端` 中选择后端后，点击齿轮按钮 ⚙ 打开对应后端的配置页。
 
@@ -209,16 +222,20 @@ makepkg -si
 ### 依赖
 
 - `fcitx5` — 输入法框架
-- `libpulse-simple` — PulseAudio 音频捕获（优先；两个录音后端至少需要一个）
-- `libpipewire-0.3` — PipeWire 音频捕获（fallback）
+- `libpulse` — PulseAudio 音频捕获（必需基线，异步 mainloop API）
+- `libpipewire-0.3` — PipeWire 音频捕获（可选 fallback）
 - `jsoncpp` — 已内置（`third_party/jsoncpp`，静态链入）
 - `libcurl` — HTTP/WebSocket 客户端（>= 7.86.0，ASR 必需）
 - `zlib` — Gzip 压缩（火山引擎后端必需）
+- `OpenSSL`（Crypto）— 模型 SHA-256 校验
 - `onnxruntime` — Silero VAD 运行时，运行期加载（>= 1.20；构建只需头文件）
+- `libarchive` — 启用本地 sherpa-onnx 后端时必需
+- `gettext` — 翻译编译（`msgfmt`）
+- Qt5/Qt6 + Fcitx5Qt WidgetsAddons — 仅 `ENABLE_MODEL_MANAGER_GUI=ON` 时需要
 
-> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib`
+> **Arch Linux:** `sudo pacman -S fcitx5 pulseaudio pipewire curl onnxruntime-cpu zlib openssl libarchive`
 >
-> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev`
+> **Debian/Ubuntu:** `sudo apt install fcitx5 libpulse-dev libpipewire-0.3-dev libcurl4-openssl-dev libonnxruntime-dev zlib1g-dev libssl-dev libarchive-dev`
 
 ### 编译
 
@@ -228,13 +245,9 @@ git clone https://github.com/WenYin-Community/fcitx5-voice-input.git
 cd fcitx5-voice-input
 git submodule update --init --recursive
 
-# 配置
+# 配置、编译、安装
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-
-# 编译
 cmake --build build -j"$(nproc)"
-
-# 安装
 sudo cmake --install build --prefix /usr
 ```
 
@@ -243,18 +256,21 @@ sudo cmake --install build --prefix /usr
 | 选项 | 默认值 | 说明 |
 |------|--------|------|
 | `BUILD_TESTS` | `OFF` | 构建测试 |
-| `ONNXRUNTIME_ROOT` | — | ONNX Runtime 自定义安装路径 |
+| `ENABLE_SHERPA_ONNX` | `ON` | 启用本地 sherpa-onnx ASR（子模块/系统库/stub） |
+| `ENABLE_MODEL_MANAGER_GUI` | `OFF`（本仓库） | Qt 模型管理界面 |
+| `SHERPA_ONNX_ROOT` | — | sherpa-onnx 自定义安装路径 |
+| `ONNXRUNTIME_ROOT` | — | ONNX Runtime 自定义安装路径（头文件） |
 
 
 ## 注意事项
 
-- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-volcengine.conf` 和 `voiceinput-mistral.conf` 中，请注意文件权限
-- **网络要求**：OpenAI / 火山引擎 / Mistral 后端需要网络连接。本地 ASR 可通过 `AsrEngine` / `AsrSession` 接口后续扩展
+- **API Key 安全**：API Key 明文存储在 `~/.config/fcitx5/conf/voiceinput-openai.conf`、`voiceinput-volcengine.conf`、`voiceinput-mistral.conf` 和 `voiceinput-deepseek.conf` 中，请注意文件权限
+- **网络要求**：OpenAI / 火山引擎 / Mistral / DeepSeek 后端需要网络连接；sherpa-onnx 后端完全本地运行
 - **音频设备**：启动时自动选择系统音频输入设备（优先 `alsa_input.*` 麦克风，自动排除 Monitor 与回声消除源），暂不支持手动指定设备
 - **VAD 模型**：Silero VAD 模型通过 git submodule 分发（`third_party/silero-vad/`），编译时自动复制到安装目录。构建前务必执行 `git submodule update --init --recursive`
 - **PipeWire 用户**：PulseAudio 后端也能在 pipewire-pulse 下正常工作，仅在 PulseAudio 完全不可用时 fallback 到 PipeWire 直连
-- **本地 ASR**：暂未实现。代码提供了 `AsrEngine`（会话工厂）/ `AsrSession`（会话）抽象接口，后续可扩展本地引擎
-- **窗口切换**：快速切换窗口时插件使用延迟停止机制（200ms），不会频繁重启流水线。长时间切出后会自动停止
+- **本地 ASR**：已支持 sherpa-onnx 流式与 X-ASR 非流式；模型由可信清单固定版本并逐文件 SHA-256 校验（`voice-input-model-installer`）
+- **窗口切换**：切换窗口时暂停识别但保留录音流，回来即恢复，无需重启采集
 
 ## 架构简介
 

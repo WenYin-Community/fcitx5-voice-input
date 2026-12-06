@@ -43,6 +43,137 @@ target_include_directories(audio_frame_assembler_test PRIVATE
 
 add_test(NAME audio_frame_assembler_test COMMAND audio_frame_assembler_test)
 
+add_executable(sherpa_paths_test
+    sherpa_paths_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/sherpa_paths.cpp
+    ${CMAKE_SOURCE_DIR}/src/model_manager/model_paths.cpp
+)
+
+target_include_directories(sherpa_paths_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${CMAKE_SOURCE_DIR}/src/model_manager
+    ${FCITX5_INCLUDE_DIRS}
+)
+
+target_link_libraries(sherpa_paths_test PRIVATE
+    ${FCITX5_LIBRARIES}
+)
+
+add_test(NAME sherpa_paths_test COMMAND sherpa_paths_test)
+set_tests_properties(sherpa_paths_test PROPERTIES SKIP_RETURN_CODE 77)
+
+add_executable(sherpa_model_verify_test
+    sherpa_model_verify_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/sherpa_model_verify.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/sherpa_model_resolver.cpp
+    ${CMAKE_SOURCE_DIR}/src/model_manager/model_catalog.cpp
+    ${CMAKE_SOURCE_DIR}/src/model_manager/model_paths.cpp
+    ${CMAKE_SOURCE_DIR}/src/model_manager/sha256.cpp
+)
+target_include_directories(sherpa_model_verify_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${CMAKE_SOURCE_DIR}/src/model_manager
+)
+target_link_libraries(sherpa_model_verify_test PRIVATE OpenSSL::Crypto)
+add_test(NAME sherpa_model_verify_test COMMAND sherpa_model_verify_test)
+
+add_executable(model_manager_config_test model_manager_config_test.cpp)
+target_include_directories(model_manager_config_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+)
+target_link_libraries(model_manager_config_test PRIVATE ${FCITX5_LIBRARIES})
+add_test(NAME model_manager_config_test COMMAND model_manager_config_test)
+
+if(SHERPA_ONNX_FOUND)
+    set(MODEL_MANAGER_TEST_SOURCES
+        ${CMAKE_SOURCE_DIR}/src/model_manager/model_catalog.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/model_paths.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/sha256.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/fs_safe.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/safe_remove.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/archive_extract.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/install_lock.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/install_events.cpp
+        ${CMAKE_SOURCE_DIR}/src/model_manager/installed_model.cpp
+    )
+    # 6 个 model_manager_* 测试共享的源文件：作为 OBJECT library 只编译一次，
+    # 各测试目标以 $<TARGET_OBJECTS:...> 复用；child/publish 的额外源仍留在各自目标。
+    add_library(model_manager_test_objects OBJECT ${MODEL_MANAGER_TEST_SOURCES})
+    target_include_directories(model_manager_test_objects PRIVATE
+        ${CMAKE_SOURCE_DIR}/src/model_manager
+        ${CMAKE_SOURCE_DIR}/tests
+        
+    )
+    target_link_libraries(model_manager_test_objects PRIVATE
+        LibArchive::LibArchive OpenSSL::Crypto jsoncpp_vendored ${CMAKE_DL_LIBS})
+    foreach(test_name model_manager_test model_manager_extract_test model_manager_fs_test model_manager_child_test model_manager_publish_test model_manager_safe_remove_test)
+        add_executable(${test_name} ${test_name}.cpp
+            $<TARGET_OBJECTS:model_manager_test_objects>)
+        if(test_name STREQUAL "model_manager_child_test")
+            target_sources(${test_name} PRIVATE
+                ${CMAKE_SOURCE_DIR}/src/model_manager/trial_load.cpp)
+        endif()
+        if(test_name STREQUAL "model_manager_publish_test")
+            target_sources(${test_name} PRIVATE
+                ${CMAKE_SOURCE_DIR}/src/model_manager/publish.cpp)
+        endif()
+        target_include_directories(${test_name} PRIVATE
+            ${CMAKE_SOURCE_DIR}/src/model_manager
+            ${CMAKE_SOURCE_DIR}/tests
+            
+        )
+        target_link_libraries(${test_name} PRIVATE
+            LibArchive::LibArchive OpenSSL::Crypto jsoncpp_vendored ${CMAKE_DL_LIBS})
+        add_test(NAME ${test_name} COMMAND ${test_name})
+        set_tests_properties(${test_name} PROPERTIES TIMEOUT 30)
+    endforeach()
+    add_test(NAME model_manager_status_absent
+        COMMAND ${CMAKE_COMMAND} -E env
+            "XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/model-status-absent"
+            $<TARGET_FILE:voice-input-model-installer>
+            --check-model offline-x-asr)
+    set_tests_properties(model_manager_status_absent PROPERTIES
+        PASS_REGULAR_EXPRESSION "\"state\":\"absent\""
+        TIMEOUT 10)
+    add_test(NAME model_manager_status_unknown
+        COMMAND $<TARGET_FILE:voice-input-model-installer> --check-model unknown)
+    set_tests_properties(model_manager_status_unknown PROPERTIES
+        WILL_FAIL TRUE TIMEOUT 10)
+endif()
+
+add_executable(engine_backend_prepare_test engine_backend_prepare_test.cpp)
+target_include_directories(engine_backend_prepare_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon ${FCITX5_INCLUDE_DIRS})
+target_link_libraries(engine_backend_prepare_test PRIVATE
+    "-Wl,$<TARGET_FILE:voice-input-addon>" ${FCITX5_LIBRARIES})
+add_dependencies(engine_backend_prepare_test voice-input-addon)
+add_test(NAME engine_backend_prepare_test COMMAND engine_backend_prepare_test)
+set_tests_properties(engine_backend_prepare_test PROPERTIES TIMEOUT 30)
+
+add_executable(engine_backend_switch_test engine_backend_switch_test.cpp)
+target_include_directories(engine_backend_switch_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon ${FCITX5_INCLUDE_DIRS})
+target_link_libraries(engine_backend_switch_test PRIVATE
+    "-Wl,$<TARGET_FILE:voice-input-addon>" ${FCITX5_LIBRARIES})
+add_dependencies(engine_backend_switch_test voice-input-addon)
+foreach(scenario cloud-sync inactive-subconfig model-notify-inactive switch-fail
+                 status-readonly model-notify-active reload-fail-keeps-old
+                 destroy-while-loading rapid-local-cloud-local switch-away-status)
+    add_test(NAME engine_backend_${scenario}
+        COMMAND engine_backend_switch_test ${scenario})
+    set_tests_properties(engine_backend_${scenario} PROPERTIES TIMEOUT 10)
+endforeach()
+
+add_executable(engine_llm_hot_reload_test engine_llm_hot_reload_test.cpp)
+target_include_directories(engine_llm_hot_reload_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon ${FCITX5_INCLUDE_DIRS})
+target_link_libraries(engine_llm_hot_reload_test PRIVATE
+    "-Wl,$<TARGET_FILE:voice-input-addon>" ${FCITX5_LIBRARIES})
+add_dependencies(engine_llm_hot_reload_test voice-input-addon)
+add_test(NAME engine_llm_hot_reload_test COMMAND engine_llm_hot_reload_test)
+set_tests_properties(engine_llm_hot_reload_test PROPERTIES TIMEOUT 10)
+
 add_executable(llm_request_cancellation_test
     llm_request_cancellation_test.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/llm/llm_client.cpp
@@ -101,18 +232,44 @@ add_executable(realtime_terminal_state_test
 
 target_include_directories(realtime_terminal_state_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+)
+target_link_libraries(realtime_terminal_state_test PRIVATE
+    ${FCITX5_LIBRARIES}
 )
 
 add_test(NAME realtime_terminal_state_test
     COMMAND realtime_terminal_state_test
 )
 
-add_executable(ws_frame_reassembly_test
-    ws_frame_reassembly_test.cpp
+# 以下 4 个 WS 测试目标（ws_frame_reassembly / ws_send_budget /
+# ws_invalid_response / ws_worker_boundary）共用的 ASR 源码，作为 OBJECT
+# library 只编译一次，再由各目标以 $<TARGET_OBJECTS:...> 复用。
+# include dirs 与链接库按原目标取值，保证共享源码的编译环境不变。
+add_library(ws_asr_test_objects OBJECT
     ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+)
+
+target_include_directories(ws_asr_test_objects PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+    
+    ${CURL_INCLUDE_DIRS}
+)
+
+target_link_libraries(ws_asr_test_objects PRIVATE
+    ${FCITX5_LIBRARIES}
+    jsoncpp_vendored
+    CURL::libcurl
+    ZLIB::ZLIB
+)
+
+add_executable(ws_frame_reassembly_test
+    ws_frame_reassembly_test.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_frame_reassembly_test PRIVATE
@@ -133,11 +290,10 @@ set_tests_properties(ws_frame_reassembly_test PROPERTIES TIMEOUT 120)
 
 add_executable(ws_send_budget_test
     ws_send_budget_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
+    # mistral_asr.cpp 仅本目标使用（mistral_session_test 另有独立副本），
+    # 不进入共享 OBJECT library，留在目标内编译。
     ${CMAKE_SOURCE_DIR}/src/addon/asr/mistral_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_send_budget_test PRIVATE
@@ -209,6 +365,17 @@ target_link_libraries(realtime_commit_e2e_test PRIVATE
 add_test(NAME realtime_commit_e2e_test COMMAND realtime_commit_e2e_test)
 set_tests_properties(realtime_commit_e2e_test PROPERTIES TIMEOUT 90)
 
+add_executable(deepseek_protocol_test
+    deepseek_protocol_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/wav_encoder.cpp
+)
+
+target_include_directories(deepseek_protocol_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+)
+
+add_test(NAME deepseek_protocol_test COMMAND deepseek_protocol_test)
+
 add_executable(chat_asr_request_test
     chat_asr_request_test.cpp
     ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/chat_asr_request.cpp
@@ -252,10 +419,7 @@ endforeach()
 # ── WS 非法服务端消息回归（仅追加，不影响上方 UI 测试块）──────────
 add_executable(ws_invalid_response_test
     ws_invalid_response_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 
 target_include_directories(ws_invalid_response_test PRIVATE
@@ -282,10 +446,7 @@ set_tests_properties(ws_invalid_response_realtime ws_invalid_response_volcengine
 
 add_executable(ws_worker_boundary_test
     ws_worker_boundary_test.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/realtime_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/volcengine_asr.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
-    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+    $<TARGET_OBJECTS:ws_asr_test_objects>
 )
 target_include_directories(ws_worker_boundary_test PRIVATE
     ${CMAKE_SOURCE_DIR}/src/addon
@@ -314,9 +475,9 @@ foreach(backend realtime volcengine)
     endforeach()
 endforeach()
 
-# ── PulseAudio 录音源路由回归（issue #54）────────────────────────────
+# ── PulseAudio 录音源路由与异步停止回归（issue #54 / #95）──────────
 # 真实 capture 编入测试目标（在真实 dlopen 边界运行 Start/Stop），不链接
-# libpulse-simple——dlopen 由 capture 自身完成，测试可执行文件不感知假库。
+# libpulse——dlopen 由 capture 自身完成，测试可执行文件不感知假库。
 # 假库与假 pactl 只写入构建目录；测试子进程经 LD_LIBRARY_PATH / PATH 加载，
 # 绝不安装或覆盖系统库，也不接触真实音频服务/设备/网络。
 if(PULSE_FOUND)
@@ -325,7 +486,7 @@ add_library(fake_pulse SHARED
 )
 set_target_properties(fake_pulse PROPERTIES
     PREFIX "lib"
-    OUTPUT_NAME "pulse-simple"
+    OUTPUT_NAME "pulse"
     SUFFIX ".so.0"
     LIBRARY_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/fake-pulse"
 )
@@ -389,3 +550,39 @@ set_tests_properties(pipeline_capture_lifecycle_test PROPERTIES TIMEOUT 10)
 endif()
 
 include(pipewire_capture_tests.cmake)
+
+# ── Mistral Realtime 会话回归（交互式本地 WS 夹具）──────────────
+add_executable(mistral_session_test
+    mistral_session_test.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/mistral_asr.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/asr_engine.cpp
+    ${CMAKE_SOURCE_DIR}/src/addon/asr/utils/base64.cpp
+)
+
+target_include_directories(mistral_session_test PRIVATE
+    ${CMAKE_SOURCE_DIR}/src/addon
+    ${FCITX5_INCLUDE_DIRS}
+    
+    ${CURL_INCLUDE_DIRS}
+)
+
+target_link_libraries(mistral_session_test PRIVATE
+    ${FCITX5_LIBRARIES}
+    jsoncpp_vendored
+    CURL::libcurl
+)
+
+foreach(scenario
+    http-401 http-404 normal nested-error error-message-dict
+    invalid-text-array invalid-root invalid-message-array
+    close-after-delta-end callback-throw-partial callback-throw-final
+    callback-throw-error cancel silent-no-created
+    end-during-handshake end-during-retry-transient-503 end-before-created-delayed)
+    add_test(NAME mistral_session_${scenario}
+        COMMAND mistral_session_test ${scenario})
+    set_tests_properties(mistral_session_${scenario} PROPERTIES
+        TIMEOUT 30
+        SKIP_RETURN_CODE 77
+        ENVIRONMENT "NO_PROXY=127.0.0.1;no_proxy=127.0.0.1"
+    )
+endforeach()

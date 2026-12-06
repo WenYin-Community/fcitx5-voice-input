@@ -27,7 +27,7 @@ export default withMermaid(
     },
     description: 'Fcitx5 语音输入插件 —— 用户指南、后端配置、架构与开发文档',
     themeConfig: {
-      logo: 'https://raw.githubusercontent.com/devcxl/fcitx5-voice-input/main/data/fcitx_voiceinput.svg',
+      logo: 'https://raw.githubusercontent.com/devcxl/fcitx5-voice-input/main/data/icons/fcitx_voiceinput.svg',
       nav: [
         { text: '首页', link: '/' },
         { text: '用户指南', link: '/guide/getting-started' },
@@ -50,8 +50,11 @@ export default withMermaid(
               collapsed: false,
               items: [
                 { text: 'OpenAI 兼容（含 DashScope / MiMo / Groq / 硅基流动）', link: '/guide/providers/openai' },
+                { text: 'DeepSeek ASR', link: '/guide/providers/deepseek' },
                 { text: '火山引擎豆包', link: '/guide/providers/volcengine' },
                 { text: 'Mistral Realtime', link: '/guide/providers/mistral' },
+                { text: 'Sherpa-ONNX 本地流式', link: '/guide/providers/sherpa-onnx' },
+                { text: 'Sherpa-ONNX X-ASR 本地非流式', link: '/guide/providers/sherpa-offline' },
               ],
             },
             { text: '常见问题 (FAQ)', link: '/guide/troubleshooting' },
@@ -80,11 +83,14 @@ export default withMermaid(
           items: [
             { text: 'ARCHITECTURE（当前）', link: '/architecture/' },
             { text: '组件细节', link: '/architecture/component-details' },
+            { text: '运行时调用序列', link: '/architecture/runtime-call-sequence' },
             { text: 'v4 会话模型设计', link: '/architecture/v4-asr-session-model' },
             { text: 'ADR-0001 GPT-Realtime', link: '/architecture/adr/ADR-0001-gpt-realtime-asr' },
             { text: 'ADR-0002 输入上下文生命周期', link: '/architecture/adr/ADR-0002-input-context-lifetime' },
             { text: 'ADR-0003 WS 会话失败边界', link: '/architecture/adr/ADR-0003-ws-session-failure-boundary' },
             { text: 'ADR-0004 系统音频路由', link: '/architecture/adr/ADR-0004-system-managed-capture-routing' },
+            { text: 'ADR-0005 Sherpa X-ASR 离线', link: '/architecture/adr/ADR-0005-sherpa-x-asr-offline-asr' },
+            { text: 'ADR-0006 Mistral 失败边界', link: '/architecture/adr/ADR-0006-mistral-realtime-failure-boundary' },
             { text: '架构评审 (2026-07-05)', link: '/architecture/reviews/2026-07-05-architecture-review' },
           ],
         },
